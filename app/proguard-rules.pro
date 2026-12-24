@@ -1,0 +1,4 @@
+-dontobfuscate
+-keep class com.nacht.zero.** { *; }
+-keep class io.github.libxposed.** { *; }
+-dontwarn io.github.libxposed.api.**

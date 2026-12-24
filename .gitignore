@@ -1,0 +1,16 @@
+# Build outputs & Gradle cache
+.gradle/
+build/
+app/build/
+local.properties
+
+# IDE & OS files
+.idea/
+*.iml
+.DS_Store
+Thumbs.db
+
+# Signing keys & prebuilt APKs (APKs are published via GitHub Releases)
+*.jks
+*.keystore
+*.apk
