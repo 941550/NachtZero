@@ -684,7 +684,7 @@ public final class QqProcessHook {
             if (!isTargetUserMatched(intent)) {
                 return;
             }
-            if (!IpcAuth.verifyIncomingBroadcast(intent)) {
+            if (!IpcAuth.verifyIncomingBroadcast(appCtx, intent)) {
                 HookCompat.log(TAG + "Blocked unauthenticated/mismatched broadcast in SilentReplyReceiver op=" + op);
                 if (IpcAuth.hasTrustedTokenOnly(intent) && ReplyProtocol.OP_REPLY.equals(op)) {
                     resetNotificationSpinnerOnFailure(
@@ -1411,7 +1411,7 @@ public final class QqProcessHook {
                                 ? ((Context) args.get(0)).getApplicationContext()
                                 : resolveActiveContext();
                         if (isTargetUserMatched(intent)) {
-                            if (IpcAuth.verifyIncomingBroadcast(intent)) {
+                            if (IpcAuth.verifyIncomingBroadcast(rcvCtx, intent)) {
                                 final BroadcastReceiver receiver = (thisObj instanceof BroadcastReceiver)
                                         ? (BroadcastReceiver) thisObj
                                         : null;

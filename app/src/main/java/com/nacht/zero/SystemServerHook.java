@@ -18,6 +18,7 @@ import android.os.Binder;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
+import android.os.HandlerThread;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.Parcelable;
@@ -30,6 +31,8 @@ import io.github.libxposed.api.XposedInterface;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.nio.charset.StandardCharsets;
+import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
@@ -40,6 +43,9 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
 
 /**
  * System-framework ("system" scope) NotificationManagerService & one-shot cold-reply wakeup hook
@@ -71,7 +77,21 @@ public final class SystemServerHook {
     private static final long WARM_ALLOWLIST_DURATION_MS = 10_000L;
     private static final long COLD_ALLOWLIST_DURATION_MS = 24_000L;
     private static final long MAX_COLD_BIND_HOLD_MS = 22_000L;
-    private static final Handler SYS_MAIN_HANDLER = new Handler(Looper.getMainLooper());
+    private static final Object ASYNC_HANDLER_LOCK = new Object();
+    private static volatile HandlerThread sAsyncThread;
+    private static volatile Handler sAsyncHandler;
+    private static volatile Object sCachedNmsLock;
+    private static volatile Object sCachedPrefHelper;
+    private static final ThreadLocal<Boolean> IN_SEND_INNER_GUARD = new ThreadLocal<>();
+    private static final AtomicBoolean KEY_PROVIDER_REGISTERED = new AtomicBoolean(false);
+    private static final Object IPC_SECRET_LOCK = new Object();
+    private static volatile byte[] sIpcMasterSecret;
+    private static final ConcurrentHashMap<String, byte[]> DERIVED_IPC_KEY_BYTES =
+            new ConcurrentHashMap<>(8);
+    private static final ConcurrentHashMap<String, String> DERIVED_IPC_KEY_HEX =
+            new ConcurrentHashMap<>(8);
+    private static final ConcurrentHashMap<Integer, String> VERIFIED_UID_PKG_CACHE =
+            new ConcurrentHashMap<>(16);
     private static final ConcurrentHashMap<Integer, List<ColdServiceHold>> ACTIVE_COLD_HOLDS =
             new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<String, ComponentName> MAIN_SVC_CACHE =
@@ -163,6 +183,264 @@ public final class SystemServerHook {
 
     private static String buildHeartbeatSummary() {
         return "OK|READY";
+    }
+
+    /**
+     * Lazy background HandlerThread Looper: avoids touching Looper.getMainLooper() during
+     * SystemServerHook.<clinit> (early onModuleLoaded before SystemServer prepares main Looper)
+     * and keeps deferred cleanup/unbind/bind tasks off the main system_server & Binder lock paths.
+     */
+    private static Handler obtainAsyncHandler() {
+        Handler existing = sAsyncHandler;
+        if (existing != null) {
+            return existing;
+        }
+        synchronized (ASYNC_HANDLER_LOCK) {
+            if (sAsyncHandler != null) {
+                return sAsyncHandler;
+            }
+            try {
+                HandlerThread ht = new HandlerThread("NachtZero-SysAsync", Process.THREAD_PRIORITY_BACKGROUND);
+                ht.start();
+                Looper looper = ht.getLooper();
+                if (looper != null) {
+                    sAsyncThread = ht;
+                    sAsyncHandler = new Handler(looper);
+                    return sAsyncHandler;
+                }
+            } catch (Throwable ignored) {
+            }
+            Looper mainLooper = Looper.getMainLooper();
+            return mainLooper != null ? new Handler(mainLooper) : null;
+        }
+    }
+
+    private static void postSysAsync(Runnable task) {
+        if (task == null) return;
+        Handler h = obtainAsyncHandler();
+        if (h != null) {
+            h.post(task);
+        }
+    }
+
+    private static void postSysAsyncDelayed(Runnable task, long delayMs) {
+        if (task == null) return;
+        Handler h = obtainAsyncHandler();
+        if (h != null) {
+            h.postDelayed(task, delayMs);
+        }
+    }
+
+    private static void captureNmsLocks(Object candidate) {
+        if (candidate == null) return;
+        if (sCachedNmsLock == null) {
+            Object lock = HookCompat.getObjectField(candidate, "mNotificationLock");
+            if (lock == null) {
+                Object outer = HookCompat.getObjectField(candidate, "this$0");
+                if (outer != null) {
+                    lock = HookCompat.getObjectField(outer, "mNotificationLock");
+                }
+            }
+            if (lock != null) {
+                sCachedNmsLock = lock;
+            }
+        }
+        if (sCachedPrefHelper == null) {
+            Object ph = HookCompat.getObjectField(candidate, "mPreferencesHelper");
+            if (ph == null) {
+                Object outer = HookCompat.getObjectField(candidate, "this$0");
+                if (outer != null) {
+                    ph = HookCompat.getObjectField(outer, "mPreferencesHelper");
+                }
+            }
+            if (ph != null) {
+                sCachedPrefHelper = ph;
+            }
+        }
+    }
+
+    /**
+     * Strict lock-order guard: returns true if the current thread holds NotificationManagerService's
+     * mNotificationLock or PreferencesHelper monitor, ensuring we NEVER invoke cross-service Binder/AMS/PMS
+     * calls while holding notification locks.
+     */
+    private static boolean isHoldingNotificationLock(Object candidate) {
+        captureNmsLocks(candidate);
+        Object nmsLock = sCachedNmsLock;
+        if (nmsLock != null && Thread.holdsLock(nmsLock)) {
+            return true;
+        }
+        Object ph = sCachedPrefHelper;
+        if (ph != null && Thread.holdsLock(ph)) {
+            return true;
+        }
+        return candidate != null && Thread.holdsLock(candidate);
+    }
+
+    private static boolean holdsPendingIntentLock(Object pir) {
+        if (pir == null) return false;
+        if (Thread.holdsLock(pir)) return true;
+        Object ctrl = HookCompat.getObjectField(pir, "controller");
+        if (ctrl != null) {
+            if (Thread.holdsLock(ctrl)) return true;
+            Object lock = HookCompat.getObjectField(ctrl, "mLock");
+            if (lock != null && Thread.holdsLock(lock)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static void ensureKeyProviderRegistered() {
+        if (KEY_PROVIDER_REGISTERED.compareAndSet(false, true)) {
+            IpcAuth.registerSystemKeyProvider(new IpcAuth.SystemKeyProvider() {
+                @Override
+                public byte[] deriveKey(int userId, String hostPkg) {
+                    return getOrDeriveIpcSecretBytes(userId, hostPkg);
+                }
+            });
+        }
+    }
+
+    private static byte[] obtainMasterSecret() {
+        byte[] secret = sIpcMasterSecret;
+        if (secret != null) return secret;
+        synchronized (IPC_SECRET_LOCK) {
+            if (sIpcMasterSecret == null) {
+                byte[] generated = new byte[32];
+                new SecureRandom().nextBytes(generated);
+                sIpcMasterSecret = generated;
+            }
+            return sIpcMasterSecret;
+        }
+    }
+
+    public static byte[] getOrDeriveIpcSecretBytes(int userId, String hostPkg) {
+        String safePkg = ReplyProtocol.isTargetQqPackage(hostPkg) ? hostPkg : ReplyProtocol.PKG_QQ;
+        int safeUser = (userId >= 0 && userId <= 9999) ? userId : 0;
+        String cacheKey = safeUser + "#" + safePkg;
+        byte[] cached = DERIVED_IPC_KEY_BYTES.get(cacheKey);
+        if (cached != null) {
+            return cached.clone();
+        }
+        try {
+            Mac mac = Mac.getInstance("HmacSHA256");
+            mac.init(new SecretKeySpec(obtainMasterSecret(), "HmacSHA256"));
+            byte[] derived = mac.doFinal(("NZ-IPC-KEY-v1|" + safeUser + "|" + safePkg).getBytes(StandardCharsets.UTF_8));
+            if (DERIVED_IPC_KEY_BYTES.size() < 32) {
+                DERIVED_IPC_KEY_BYTES.putIfAbsent(cacheKey, derived);
+            }
+            byte[] stored = DERIVED_IPC_KEY_BYTES.get(cacheKey);
+            return (stored != null ? stored : derived).clone();
+        } catch (Throwable t) {
+            return obtainMasterSecret().clone();
+        }
+    }
+
+    private static String getOrDeriveIpcSecretHex(int userId, String hostPkg) {
+        String safePkg = ReplyProtocol.isTargetQqPackage(hostPkg) ? hostPkg : ReplyProtocol.PKG_QQ;
+        int safeUser = (userId >= 0 && userId <= 9999) ? userId : 0;
+        String cacheKey = safeUser + "#" + safePkg;
+        String cached = DERIVED_IPC_KEY_HEX.get(cacheKey);
+        if (cached != null) return cached;
+        String hex = IpcAuth.bytesToHex(getOrDeriveIpcSecretBytes(safeUser, safePkg));
+        if (DERIVED_IPC_KEY_HEX.size() < 32) {
+            DERIVED_IPC_KEY_HEX.putIfAbsent(cacheKey, hex);
+        }
+        return hex;
+    }
+
+    private static void recordVerifiedTargetUid(int uid, String pkg) {
+        if (uid > Process.SYSTEM_UID && isPlausibleLinuxAppOrSysUid(uid) && ReplyProtocol.isTargetQqPackage(pkg)) {
+            if (VERIFIED_UID_PKG_CACHE.size() < 64) {
+                VERIFIED_UID_PKG_CACHE.putIfAbsent(uid, pkg);
+            }
+        }
+    }
+
+    private static String resolveVerifiedTargetPkgForUid(int callerUid, boolean allowCrossServiceLookup) {
+        if (callerUid <= Process.SYSTEM_UID || !isPlausibleLinuxAppOrSysUid(callerUid)) {
+            return null;
+        }
+        String cached = VERIFIED_UID_PKG_CACHE.get(callerUid);
+        if (cached != null) {
+            return cached.isEmpty() ? null : cached;
+        }
+        if (!allowCrossServiceLookup) {
+            return null;
+        }
+        final long ident = Binder.clearCallingIdentity();
+        try {
+            Context sysCtx = obtainSystemContext(null);
+            if (sysCtx != null) {
+                PackageManager pm = sysCtx.getPackageManager();
+                if (pm != null) {
+                    String[] pkgs = pm.getPackagesForUid(callerUid);
+                    if (pkgs != null) {
+                        for (String p : pkgs) {
+                            if (ReplyProtocol.isTargetQqPackage(p)) {
+                                if (VERIFIED_UID_PKG_CACHE.size() < 64) {
+                                    VERIFIED_UID_PKG_CACHE.put(callerUid, p);
+                                }
+                                return p;
+                            }
+                        }
+                        if (VERIFIED_UID_PKG_CACHE.size() < 64) {
+                            VERIFIED_UID_PKG_CACHE.put(callerUid, "");
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            Binder.restoreCallingIdentity(ident);
+        }
+        return null;
+    }
+
+    private static NotificationChannel handleSpecialChannelQuery(Object receiverObj, List<Object> args) {
+        if (args == null || args.isEmpty() || Build.VERSION.SDK_INT < 26) {
+            return null;
+        }
+        for (Object a : args) {
+            if (HEARTBEAT_CHANNEL_ID.equals(a)) {
+                return new NotificationChannel(
+                        HEARTBEAT_CHANNEL_ID,
+                        buildHeartbeatSummary(),
+                        NotificationManager.IMPORTANCE_NONE
+                );
+            }
+            if (ReplyProtocol.RELEASE_HOLD_CHANNEL_ID.equals(a)) {
+                final int callerUserId = Binder.getCallingUid() / PER_USER_RANGE;
+                postSysAsync(new Runnable() {
+                    @Override
+                    public void run() {
+                        releaseColdProcessHoldsForUser(callerUserId);
+                    }
+                });
+                return new NotificationChannel(
+                        ReplyProtocol.RELEASE_HOLD_CHANNEL_ID,
+                        "OK",
+                        NotificationManager.IMPORTANCE_NONE
+                );
+            }
+            if (ReplyProtocol.IPC_KEY_CHANNEL_ID.equals(a)) {
+                final int callerUid = Binder.getCallingUid();
+                boolean allowCrossSvc = !isHoldingNotificationLock(receiverObj);
+                String verifiedPkg = resolveVerifiedTargetPkgForUid(callerUid, allowCrossSvc);
+                if (verifiedPkg == null) {
+                    return null;
+                }
+                int callerUserId = callerUid / PER_USER_RANGE;
+                String keyHex = getOrDeriveIpcSecretHex(callerUserId, verifiedPkg);
+                return new NotificationChannel(
+                        ReplyProtocol.IPC_KEY_CHANNEL_ID,
+                        "KEY|" + keyHex,
+                        NotificationManager.IMPORTANCE_NONE
+                );
+            }
+        }
+        return null;
     }
 
     public static void bootstrapFromModuleLoaded() {
@@ -298,6 +576,7 @@ public final class SystemServerHook {
             return;
         }
         sBootSource = sourceTag == null ? "init" : sourceTag;
+        ensureKeyProviderRegistered();
         HookCompat.log(TAG + "Initializing system_server hooks via " + sBootSource);
         installNotificationHooks(sysClassLoader);
         installHeartbeatProbeHook(sysClassLoader);
@@ -308,35 +587,9 @@ public final class SystemServerHook {
         final XposedInterface.Hooker heartbeatHooker = new XposedInterface.Hooker() {
             @Override
             public Object intercept(XposedInterface.Chain chain) throws Throwable {
-                List<Object> args = chain.getArgs();
-                if (args != null && !args.isEmpty()) {
-                    boolean isHeartbeatId = false;
-                    boolean isReleaseHoldId = false;
-                    for (Object a : args) {
-                        if (HEARTBEAT_CHANNEL_ID.equals(a)) {
-                            isHeartbeatId = true;
-                            break;
-                        } else if (ReplyProtocol.RELEASE_HOLD_CHANNEL_ID.equals(a)) {
-                            isReleaseHoldId = true;
-                            break;
-                        }
-                    }
-                    if (isReleaseHoldId && Build.VERSION.SDK_INT >= 26) {
-                        int callerUserId = Binder.getCallingUid() / PER_USER_RANGE;
-                        releaseColdProcessHoldsForUser(callerUserId);
-                        return new NotificationChannel(
-                                ReplyProtocol.RELEASE_HOLD_CHANNEL_ID,
-                                "OK",
-                                NotificationManager.IMPORTANCE_NONE
-                        );
-                    }
-                    if (isHeartbeatId && Build.VERSION.SDK_INT >= 26) {
-                        return new NotificationChannel(
-                                HEARTBEAT_CHANNEL_ID,
-                                buildHeartbeatSummary(),
-                                NotificationManager.IMPORTANCE_NONE
-                        );
-                    }
+                NotificationChannel special = handleSpecialChannelQuery(chain.getThisObject(), chain.getArgs());
+                if (special != null) {
+                    return special;
                 }
                 return chain.proceed();
             }
@@ -375,11 +628,7 @@ public final class SystemServerHook {
                     "com.android.server.notification.NotificationRecord",
                     sysClassLoader
             );
-            final Class<?> listenersCls = HookCompat.findClassIfExists(
-                    "com.android.server.notification.NotificationManagerService$NotificationListeners",
-                    sysClassLoader
-            );
-            final boolean hasDownstreamFallback = (recordCls != null || listenersCls != null);
+            final boolean hasDownstreamFallback = (recordCls != null);
 
             final XposedInterface.Hooker enqueueHooker = new XposedInterface.Hooker() {
                 @Override
@@ -439,7 +688,7 @@ public final class SystemServerHook {
                         }
                     }
 
-                    if (!ReplyProtocol.isTargetQqPackage(pkg)) {
+                    if (!ReplyProtocol.isTargetQqPackage(pkg) || isHoldingNotificationLock(chain.getThisObject())) {
                         return chain.proceed();
                     }
 
@@ -464,6 +713,9 @@ public final class SystemServerHook {
                         }
                     }
 
+                    if (arg0IsTarget && callingUid > Process.SYSTEM_UID) {
+                        recordVerifiedTargetUid(callingUid, pkg);
+                    }
                     int targetUserId = resolveTargetUserFromArgs(args, notifIdx, callingUid);
 
                     Context baseSysCtx = obtainSystemContext(chain.getThisObject());
@@ -583,7 +835,7 @@ public final class SystemServerHook {
                         String targetPkg = sbnPkgIsTarget
                                 ? sbnPkg
                                 : detectDelegatedQqPackage(Collections.emptyList(), 0, notification);
-                        if (!ReplyProtocol.isTargetQqPackage(targetPkg)) {
+                        if (!ReplyProtocol.isTargetQqPackage(targetPkg) || isHoldingNotificationLock(null)) {
                             return chain.proceed();
                         }
 
@@ -596,6 +848,9 @@ public final class SystemServerHook {
                         }
 
                         int sbnUid = sbn.getUid();
+                        if (sbnPkgIsTarget && sbnUid > Process.SYSTEM_UID) {
+                            recordVerifiedTargetUid(sbnUid, targetPkg);
+                        }
                         int targetUserId = extractUserIdFromSbn(sbn);
                         String origTag = sbn.getTag();
                         int origId = sbn.getId();
@@ -657,86 +912,11 @@ public final class SystemServerHook {
                 mounted.append("+Rec");
             }
 
-            if (listenersCls != null) {
-                HookCompat.deoptimizeAllMethods(listenersCls, "notifyPostedLocked");
-                HookCompat.hookAllMethodsBefore(listenersCls, "notifyPostedLocked", new HookCompat.BeforeObserver() {
-                    @Override
-                    public void onBefore(XposedInterface.Chain chain) {
-                        List<Object> args = chain.getArgs();
-                        if (args == null || args.isEmpty() || args.get(0) == null) return;
-                        StatusBarNotification sbn = extractSbnFromListenerArg(args.get(0));
-                        if (sbn == null) return;
-                        String sbnPkg = sbn.getPackageName();
-                        boolean sbnIsTarget = ReplyProtocol.isTargetQqPackage(sbnPkg);
-                        if (!sbnIsTarget && !isVivoPushPackage(sbnPkg) && !isVivoPushPackage(sbn.getOpPkg())) {
-                            return;
-                        }
-                        Notification notification = sbn.getNotification();
-                        if (notification == null) return;
-                        if (notification.extras != null
-                                && notification.extras.getBoolean(ReplyProtocol.EXTRA_SYS_UPGRADED_V6, false)) {
-                            return;
-                        }
-                        String targetPkg = sbnIsTarget
-                                ? sbnPkg
-                                : detectDelegatedQqPackage(Collections.emptyList(), 0, notification);
-                        if (!ReplyProtocol.isTargetQqPackage(targetPkg)) {
-                            return;
-                        }
-
-                        Context baseSysCtx = obtainSystemContext(chain.getThisObject());
-                        if (baseSysCtx == null) return;
-                        int targetUserId = extractUserIdFromSbn(sbn);
-
-                        final long ident = Binder.clearCallingIdentity();
-                        try {
-                            Context userScopedSysCtx = resolveContextForUser(baseSysCtx, targetUserId, sbn.getUid());
-                            if (userScopedSysCtx == null) return;
-                            enhanceQqNotificationInSystem(
-                                    userScopedSysCtx,
-                                    targetPkg,
-                                    notification,
-                                    sbn.getTag(),
-                                    sbn.getId(),
-                                    false,
-                                    "ListenerGate"
-                            );
-                        } finally {
-                            Binder.restoreCallingIdentity(ident);
-                        }
-                    }
-                });
-                mounted.append("+Lsn");
-            }
-
             sMountedHooksTag = mounted.toString();
         } catch (Throwable t) {
             sMountedHooksTag = "ERR:" + t.getClass().getSimpleName();
             HookCompat.log(TAG + "NMS hook init failed: " + t.getMessage(), t);
         }
-    }
-
-    private static StatusBarNotification extractSbnFromListenerArg(Object arg0) {
-        if (arg0 instanceof StatusBarNotification) {
-            return (StatusBarNotification) arg0;
-        }
-        if (arg0 == null) return null;
-        try {
-            Object f = HookCompat.getObjectField(arg0, "sbn");
-            if (f instanceof StatusBarNotification) {
-                return (StatusBarNotification) f;
-            }
-        } catch (Throwable ignored) {
-        }
-        try {
-            Method m = arg0.getClass().getMethod("getSbn");
-            Object res = m.invoke(arg0);
-            if (res instanceof StatusBarNotification) {
-                return (StatusBarNotification) res;
-            }
-        } catch (Throwable ignored) {
-        }
-        return null;
     }
 
     private static void hookNmsBinderStubIfNeeded(Object nmsInstance,
@@ -780,26 +960,9 @@ public final class SystemServerHook {
             HookCompat.hookAllMethodsIntercept(stubCls, "getNotificationChannel", new XposedInterface.Hooker() {
                 @Override
                 public Object intercept(XposedInterface.Chain chain) throws Throwable {
-                    List<Object> args = chain.getArgs();
-                    if (args != null && Build.VERSION.SDK_INT >= 26) {
-                        for (Object a : args) {
-                            if (ReplyProtocol.RELEASE_HOLD_CHANNEL_ID.equals(a)) {
-                                int callerUserId = Binder.getCallingUid() / PER_USER_RANGE;
-                                releaseColdProcessHoldsForUser(callerUserId);
-                                return new NotificationChannel(
-                                        ReplyProtocol.RELEASE_HOLD_CHANNEL_ID,
-                                        "OK",
-                                        NotificationManager.IMPORTANCE_NONE
-                                );
-                            }
-                            if (HEARTBEAT_CHANNEL_ID.equals(a)) {
-                                return new NotificationChannel(
-                                        HEARTBEAT_CHANNEL_ID,
-                                        buildHeartbeatSummary(),
-                                        NotificationManager.IMPORTANCE_NONE
-                                );
-                            }
-                        }
+                    NotificationChannel special = handleSpecialChannelQuery(chain.getThisObject(), chain.getArgs());
+                    if (special != null) {
+                        return special;
                     }
                     return chain.proceed();
                 }
@@ -815,7 +978,8 @@ public final class SystemServerHook {
                                                      int id,
                                                      boolean allowOfflineIdRotation,
                                                      String stageName) {
-        if (userScopedSysCtx == null || notification == null) return id;
+        if (userScopedSysCtx == null || notification == null || isHoldingNotificationLock(null)) return id;
+        ensureKeyProviderRegistered();
         final long callingIdent = Binder.clearCallingIdentity();
         try {
             boolean alreadySysUpgradedV6 = notification.extras != null
@@ -979,7 +1143,7 @@ public final class SystemServerHook {
             }
         }
         if (toCancel != null && !toCancel.isEmpty()) {
-            SYS_MAIN_HANDLER.postDelayed(new Runnable() {
+            postSysAsyncDelayed(new Runnable() {
                 @Override
                 public void run() {
                     cancelOfflineIdsAsHost(userScopedSysCtx, pkg, userId, toCancel, freshId);
@@ -988,9 +1152,11 @@ public final class SystemServerHook {
         }
     }
 
-    private static void clearTrackedOfflineSiblingsOnAction(String hostPkg, int targetUserId, Intent reqIntent) {
+    private static void scheduleClearTrackedOfflineSiblings(final String hostPkg,
+                                                            final int targetUserId,
+                                                            Intent reqIntent) {
         if (reqIntent == null || TextUtils.isEmpty(hostPkg)) return;
-        int tappedId = reqIntent.getIntExtra(ReplyProtocol.EXTRA_NOTIF_ID, 0);
+        final int tappedId = reqIntent.getIntExtra(ReplyProtocol.EXTRA_NOTIF_ID, 0);
         ReplyProtocol.RouteHint hint = new ReplyProtocol.RouteHint();
         hint.chatType = reqIntent.getIntExtra(ReplyProtocol.EXTRA_CHAT_TYPE, ReplyProtocol.NT_CHAT_UNKNOWN);
         hint.peerUid = reqIntent.getStringExtra(ReplyProtocol.EXTRA_PEER_UID);
@@ -999,17 +1165,20 @@ public final class SystemServerHook {
         String slotKey = buildOfflineConvSlotKey(targetUserId, hostPkg, hint);
         if (TextUtils.isEmpty(slotKey)) return;
 
-        List<Integer> siblings = null;
+        final List<Integer> siblings;
         synchronized (OFFLINE_CONV_LOCK) {
             List<Integer> tracked = OFFLINE_ACTIVE_IDS_BY_CONV.remove(slotKey);
-            if (tracked != null && !tracked.isEmpty()) {
-                siblings = new ArrayList<>(tracked);
-            }
+            siblings = (tracked != null && !tracked.isEmpty()) ? new ArrayList<>(tracked) : null;
         }
         if (siblings != null && !siblings.isEmpty()) {
-            Context baseCtx = obtainSystemContext(null);
-            Context userCtx = resolveContextForUser(baseCtx, targetUserId, 0);
-            cancelOfflineIdsAsHost(userCtx, hostPkg, targetUserId, siblings, tappedId);
+            postSysAsync(new Runnable() {
+                @Override
+                public void run() {
+                    Context baseCtx = obtainSystemContext(null);
+                    Context userCtx = resolveContextForUser(baseCtx, targetUserId, 0);
+                    cancelOfflineIdsAsHost(userCtx, hostPkg, targetUserId, siblings, tappedId);
+                }
+            });
         }
     }
 
@@ -1234,6 +1403,7 @@ public final class SystemServerHook {
             HookCompat.hookAllMethodsBefore(pirCls, "sendInner", new HookCompat.BeforeObserver() {
                 @Override
                 public void onBefore(XposedInterface.Chain chain) {
+                    if (Boolean.TRUE.equals(IN_SEND_INNER_GUARD.get())) return;
                     Object pir = chain.getThisObject();
                     if (pir == null) return;
                     Object keyObj = HookCompat.getObjectField(pir, "key");
@@ -1274,13 +1444,35 @@ public final class SystemServerHook {
                         return;
                     }
 
-                    clearTrackedOfflineSiblingsOnAction(hostPkg, targetUserId, reqIntent);
-                    prepareColdTargetForUserReply(
-                            sysClassLoader,
-                            hostPkg,
-                            reqIntent.getComponent(),
-                            targetUserId
-                    );
+                    final String finalHostPkg = hostPkg;
+                    final int finalTargetUserId = targetUserId;
+                    final ComponentName finalComponent = reqIntent.getComponent();
+                    IN_SEND_INNER_GUARD.set(Boolean.TRUE);
+                    try {
+                        scheduleClearTrackedOfflineSiblings(finalHostPkg, finalTargetUserId, reqIntent);
+                        if (holdsPendingIntentLock(pir) || isHoldingNotificationLock(null)) {
+                            postSysAsync(new Runnable() {
+                                @Override
+                                public void run() {
+                                    prepareColdTargetForUserReply(
+                                            sysClassLoader,
+                                            finalHostPkg,
+                                            finalComponent,
+                                            finalTargetUserId
+                                    );
+                                }
+                            });
+                        } else {
+                            prepareColdTargetForUserReply(
+                                    sysClassLoader,
+                                    finalHostPkg,
+                                    finalComponent,
+                                    finalTargetUserId
+                            );
+                        }
+                    } finally {
+                        IN_SEND_INNER_GUARD.remove();
+                    }
                 }
             });
         } catch (Throwable t) {
@@ -1324,7 +1516,17 @@ public final class SystemServerHook {
             // Low-priority (BIND_WAIVE_PRIORITY) system-privileged temporary bind for missing processes:
             // bypasses zero-launch post-reboot autostart & Android 12-16 :MSF associated-start restrictions
             // without elevating QQ's OOM priority, and auto-unbinds the instant reply finishes!
-            acquireLowPriorityColdHolds(userCtx, hostPkg, targetUserId, !mainAlive, !msfAlive);
+            final Context holdUserCtx = userCtx;
+            final String holdHostPkg = hostPkg;
+            final int holdUserId = targetUserId;
+            final boolean needMainHold = !mainAlive;
+            final boolean needMsfHold = !msfAlive;
+            postSysAsync(new Runnable() {
+                @Override
+                public void run() {
+                    acquireLowPriorityColdHolds(holdUserCtx, holdHostPkg, holdUserId, needMainHold, needMsfHold);
+                }
+            });
 
             if (!mainAlive && appInfo != null) {
                 ComponentName hostingCn = targetReceiver;
@@ -1410,46 +1612,51 @@ public final class SystemServerHook {
                                                     boolean bindMain,
                                                     boolean bindMsf) {
         if (userCtx == null || (!bindMain && !bindMsf)) return;
-        releaseColdProcessHoldsForUser(targetUserId);
+        final long ident = Binder.clearCallingIdentity();
+        try {
+            releaseColdProcessHoldsForUser(targetUserId);
 
-        final List<ColdServiceHold> created = new ArrayList<>(2);
-        int bindFlags = Context.BIND_AUTO_CREATE | Context.BIND_WAIVE_PRIORITY;
+            final List<ColdServiceHold> created = new ArrayList<>(2);
+            int bindFlags = Context.BIND_AUTO_CREATE | Context.BIND_WAIVE_PRIORITY;
 
-        if (bindMsf) {
-            ComponentName msfCn = pickMsfServiceComponent(userCtx, hostPkg);
-            if (msfCn != null) {
-                ColdServiceHold msfHold = bindSingleColdService(userCtx, msfCn, bindFlags);
-                if (msfHold != null) {
-                    created.add(msfHold);
-                }
-            }
-        }
-        if (bindMain) {
-            ComponentName mainSvcCn = pickLightweightMainServiceComponent(userCtx, hostPkg);
-            if (mainSvcCn != null) {
-                ColdServiceHold mainHold = bindSingleColdService(userCtx, mainSvcCn, bindFlags);
-                if (mainHold != null) {
-                    created.add(mainHold);
-                }
-            }
-        }
-
-        if (!created.isEmpty()) {
-            ACTIVE_COLD_HOLDS.put(targetUserId, created);
-            SYS_MAIN_HANDLER.postDelayed(new Runnable() {
-                @Override
-                public void run() {
-                    List<ColdServiceHold> cur = ACTIVE_COLD_HOLDS.get(targetUserId);
-                    if (cur == created) {
-                        ACTIVE_COLD_HOLDS.remove(targetUserId, created);
+            if (bindMsf) {
+                ComponentName msfCn = pickMsfServiceComponent(userCtx, hostPkg);
+                if (msfCn != null) {
+                    ColdServiceHold msfHold = bindSingleColdService(userCtx, msfCn, bindFlags);
+                    if (msfHold != null) {
+                        created.add(msfHold);
                     }
-                    for (ColdServiceHold h : created) {
-                        if (h != null) {
-                            h.releaseNow();
+                }
+            }
+            if (bindMain) {
+                ComponentName mainSvcCn = pickLightweightMainServiceComponent(userCtx, hostPkg);
+                if (mainSvcCn != null) {
+                    ColdServiceHold mainHold = bindSingleColdService(userCtx, mainSvcCn, bindFlags);
+                    if (mainHold != null) {
+                        created.add(mainHold);
+                    }
+                }
+            }
+
+            if (!created.isEmpty()) {
+                ACTIVE_COLD_HOLDS.put(targetUserId, created);
+                postSysAsyncDelayed(new Runnable() {
+                    @Override
+                    public void run() {
+                        List<ColdServiceHold> cur = ACTIVE_COLD_HOLDS.get(targetUserId);
+                        if (cur == created) {
+                            ACTIVE_COLD_HOLDS.remove(targetUserId, created);
+                        }
+                        for (ColdServiceHold h : created) {
+                            if (h != null) {
+                                h.releaseNow();
+                            }
                         }
                     }
-                }
-            }, MAX_COLD_BIND_HOLD_MS);
+                }, MAX_COLD_BIND_HOLD_MS);
+            }
+        } finally {
+            Binder.restoreCallingIdentity(ident);
         }
     }
 
@@ -1794,6 +2001,7 @@ public final class SystemServerHook {
     }
 
     private static Context obtainSystemContext(Object nmsOrStubOrListeners) {
+        captureNmsLocks(nmsOrStubOrListeners);
         Context cached = sCachedSysContext;
         if (cached != null) return cached;
 

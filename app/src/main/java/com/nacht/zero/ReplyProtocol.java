@@ -21,6 +21,7 @@ public final class ReplyProtocol {
 
     public static final long COLD_WAKE_TIMEOUT_MS = 15_500L;
     public static final String RELEASE_HOLD_CHANNEL_ID = "__nachtzero_release_hold__";
+    public static final String IPC_KEY_CHANNEL_ID = "__nachtzero_ipc_key__";
 
     // Notification & Intent markers
     public static final String REMOTE_INPUT_KEY = "qq_island_remote_input_text";
@@ -49,6 +50,7 @@ public final class ReplyProtocol {
     public static final String EXTRA_TARGET_USER_ID = "com.nacht.zero.TARGET_USER_ID";
     public static final String EXTRA_DIRECT_VERIFIED = "com.nacht.zero.DIRECT_VERIFIED";
     public static final String EXTRA_CARD_SEQ = "com.nacht.zero.CARD_SEQ";
+    public static final String EXTRA_IPC_MAC = "com.nacht.zero.IPC_MAC";
 
     public static final String ERR_AMBIGUOUS_TITLE = "ambiguous_title";
     public static final String ERR_TYPE_UID_MISMATCH = "type_uid_mismatch";

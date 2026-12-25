@@ -1,4 +1,5 @@
 -dontobfuscate
+-dontwarn io.github.libxposed.**
+-dontwarn android.**
 -keep class com.nacht.zero.** { *; }
--keep class io.github.libxposed.** { *; }
--dontwarn io.github.libxposed.api.**
+-keep class io.github.libxposed.service.XposedProvider { *; }

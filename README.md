@@ -25,7 +25,7 @@
   - **防多发**：单卡唯一实例序号 `EXTRA_CARD_SEQ` 前置幂等门禁 + `2500ms` 同会话防抖锁 + 弱网 `inFlightEnqueued` 单次入队熔断（严禁跨通道二次重发），彻底杜绝弱网或手滑连点导致的重复发消息。
   - **防发错**：入口剥离复用 `Builder` 残留字段，剔除一切时间窗口盲猜与群发言人昵称干扰；内置重名会话实时 `unreadCnt > 0` 消歧与多未读冲突熔断拦截、群优先非对端键黑名单、发包前 `chatType ↔ peerUid` 类型格式互斥防火墙及自身 UID 防劫持校验。
   - **多开分身严格同用户隔离**：从 `SystemServerHook` 按 `UserHandle` 隔离派发，到 `IpcAuth` 校验内核 `PendingIntent` `creatorUid` 同用户归属，全面兼容 OriginOS（`User 666`）、ColorOS / HyperOS（`User 999`）等系统应用分身，主号与分身互不串号。
-- **0 项安卓系统权限 · 100% 纯本地离线（快捷重启可选 Root）& 不可变 `Data Uri` 防篡改鉴权**：`AndroidManifest.xml` 申请 **`0` 项安卓系统权限**，无任何联网、云更新或遥测代码（仅在主动使用面板内置「快捷重启」一键重载宿主/系统界面时需额外授权 Root 权限，不授 Root 亦不影响核心通知直回功能）；跨进程直回广播由内核 `PendingIntent` 创建者 UID 白名单叠加 64 位 FNV-1a 十六进制 `nachtzero://dispatch/...` 不可变 `Data Uri` 指纹双重校验，彻底阻断第三方应用伪造广播或利用 `FLAG_MUTABLE` `fillIn` 篡改发包目标。
+- **0 项安卓系统权限 · 100% 纯本地离线（快捷重启可选 Root）& 不可变 `Data Uri` 防篡改鉴权**：`AndroidManifest.xml` 申请 **`0` 项安卓系统权限**，无任何联网、云更新或遥测代码（仅在主动使用面板内置「快捷重启」一键重载宿主/系统界面时需额外授权 Root 权限，不授 Root 亦不影响核心通知直回功能）；跨进程直回广播由内核 `PendingIntent` 创建者 UID 白名单叠加 256 位 `SecureRandom` 随机密钥 `HMAC-SHA256` 不可变 `nachtzero://dispatch/...` `Data Uri` 常量时间双重校验，彻底阻断第三方应用伪造广播或利用 `FLAG_MUTABLE` `fillIn` 篡改发包目标。
 
 ## 安装与使用
 
@@ -61,7 +61,7 @@
 | `app/src/main/java/com/nacht/zero/NtKernelBridge.java` | 字段优先抗混淆 NTQQ 内核与 `QRoute` 桥接：真实 `WrapperSession` 冷唤醒等待、重名未读消歧、弱网防重入队与多签名消未读 |
 | `app/src/main/java/com/nacht/zero/NotificationEnhancer.java` | 原生 `RemoteInput` 直回与「标为已读」动作注入、多条计数角标清洗、单聊专属 `contentIntent` 防篡改锁定与复用 `Builder` 脏字段剥离 |
 | `app/src/main/java/com/nacht/zero/PeerCache.java` | 零盲猜多桶碰撞感知会话缓存：群优先非对端键黑名单、跨发言人群标题归并、群聊免落盘与同值零冗余磁盘 IO |
-| `app/src/main/java/com/nacht/zero/IpcAuth.java` | 跨进程鉴权与防篡改校验：存活态校验内核 `PendingIntent` 凭据缓存、双开同用户 UID 强隔离与 64 位 FNV-1a 十六进制 `Data Uri` 指纹锁定 |
+| `app/src/main/java/com/nacht/zero/IpcAuth.java` | 跨进程鉴权与防篡改校验：存活态校验内核 `PendingIntent` 凭据缓存、双开同用户 UID 强隔离与 256 位 `SecureRandom` 随机密钥 `HMAC-SHA256` 常量时间 `Data Uri` 鉴权锁定 |
 | `app/src/main/java/com/nacht/zero/ReceiverResolver.java` | 多用户感知的宿主主进程零权限静态 `<receiver>` 扫描与优先级优选器 |
 | `app/src/main/java/com/nacht/zero/ReplyProtocol.java` | 跨进程路由协议常量、非消息子进程（WebView / 小程序 / 视频等）豁免过滤与 `chatType ↔ peerUid` 类型互斥防火墙 |
 | `app/src/main/java/com/nacht/zero/MainActivity.java` | 模块桌面控制面板：实时环境折叠卡、四重封号风险警示、`10s / 4s / 4s` 强制分项阅读弹窗、水滴分段切换栏与快捷重启面板 |
@@ -83,7 +83,8 @@
 - **v1.4.6**（最新正式版）：
   - 修复 iQOO / OriginOS 免自启动杀后台离线回复与 `com.vivo.pushservice` 跨进程代发权限问题；支持开机未打开过 QQ 时的按需后台双进程拉起（首条冷启动约 `3~8s`、发完即时解绑），兼容 NPatch 改包双层 `ClassLoader`。
   - 杀后台连收多条离线推送时，新卡上岛 `95ms` 后自动清理同会话旧卡；快捷重启新增「软重启用户空间」，免解临时 Root 设备重载系统框架不掉 Root（同时覆盖 `User 666 / 999` 分身）。
-  - 运行减负与包体瘦身：去掉 `:MSF` 等全部子进程挂载（子进程 `0` Hook），工作线程闲置 `12s` 自动退出（平时 `0` 常驻线程），单条通知跨进程查询由 `2` 次合并为 `1` 次（`-50%`），聊天列表反射字段/方法全缓存，控制面板静止 `4.2s` 自动停帧（`0fps`），APK 体积由 `1.02MB` 压至 `302KB`（`-70%`）。
+  - 运行减负与包体瘦身：去掉 `:MSF` 等全部子进程挂载（子进程 `0` Hook），工作线程闲置 `12s` 自动退出（平时 `0` 常驻线程），单条通知跨进程查询由 `2` 次合并为 `1` 次（`-50%`），聊天列表反射字段/方法全缓存，控制面板静止 `4.2s` 自动停帧（`0fps`），APK 体积由 `1.02MB` 压至 `310KB`（`-69%`）。
+  - 系统框架与跨进程鉴权加固：`SystemServerHook` 改用懒加载后台 `Looper` 并剥离通知锁内跨服务调用；`IpcAuth` 升级为 `Binder.getCallingUid()` 强绑定的 256 位 `SecureRandom` 随机密钥 + `HMAC-SHA256` 常量时间广播校验。
   - 完善 `v5` 免责声明风险告知，修正界面文字孤字换行与胶囊截断。
 
 - **v1.4.5**：

@@ -425,7 +425,7 @@ public final class NotificationEnhancer {
         PendingIntent authToken = IpcAuth.createAuthToken(creatorContext, hostPkg);
 
         // 1. Direct-Reply Action
-        Intent replyIntent = buildBaseActionIntent(staticReceiver, hostPkg, targetUserId, ReplyProtocol.OP_REPLY, hint, displayTarget, authToken, stableSeed);
+        Intent replyIntent = buildBaseActionIntent(creatorContext, staticReceiver, hostPkg, targetUserId, ReplyProtocol.OP_REPLY, hint, displayTarget, authToken, stableSeed);
         int replyPiFlags = PendingIntent.FLAG_UPDATE_CURRENT;
         if (Build.VERSION.SDK_INT >= 31) {
             replyPiFlags |= PendingIntent.FLAG_MUTABLE;
@@ -453,7 +453,7 @@ public final class NotificationEnhancer {
         Notification.Action replyAction = replyActionBuilder.build();
 
         // 2. "标为已读" Action
-        Intent readIntent = buildBaseActionIntent(staticReceiver, hostPkg, targetUserId, ReplyProtocol.OP_MARK_READ, hint, displayTarget, authToken, stableSeed);
+        Intent readIntent = buildBaseActionIntent(creatorContext, staticReceiver, hostPkg, targetUserId, ReplyProtocol.OP_MARK_READ, hint, displayTarget, authToken, stableSeed);
         int readPiFlags = PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE;
         PendingIntent readPi = getBroadcastSafe(creatorContext, stableSeed + 2, readIntent, readPiFlags);
 
@@ -525,7 +525,8 @@ public final class NotificationEnhancer {
         return PendingIntent.getBroadcast(ctx, reqCode, intent, flags);
     }
 
-    private static Intent buildBaseActionIntent(ComponentName staticReceiver,
+    private static Intent buildBaseActionIntent(Context creatorContext,
+                                                ComponentName staticReceiver,
                                                 String hostPkg,
                                                 int targetUserId,
                                                 String op,
@@ -534,12 +535,23 @@ public final class NotificationEnhancer {
                                                 PendingIntent authToken,
                                                 int cardSeq) {
         Intent intent = new Intent(ReplyProtocol.ACTION_DIRECT_DISPATCH + "." + op);
-        String fpHex = IpcAuth.computeTargetFingerprintHex(hint.peerUid, hint.peerUin, displayTarget, cardSeq);
+        String macHex = IpcAuth.computeDispatchMacHex(
+                creatorContext,
+                hostPkg,
+                targetUserId,
+                op,
+                hint.chatType,
+                hint.notifId,
+                hint.peerUid,
+                hint.peerUin,
+                displayTarget,
+                cardSeq
+        );
         intent.setData(Uri.parse("nachtzero://dispatch/" + op
                 + "/u" + targetUserId
                 + "/c" + hint.chatType
                 + "/n" + hint.notifId
-                + "/h" + fpHex));
+                + "/m" + macHex));
         intent.setComponent(staticReceiver);
         intent.setPackage(hostPkg);
         intent.addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES | Intent.FLAG_RECEIVER_FOREGROUND);
@@ -548,6 +560,7 @@ public final class NotificationEnhancer {
         intent.putExtra(ReplyProtocol.EXTRA_TARGET_USER_ID, targetUserId);
         intent.putExtra(ReplyProtocol.EXTRA_DIRECT_VERIFIED, hint.directVerified);
         intent.putExtra(ReplyProtocol.EXTRA_CARD_SEQ, cardSeq);
+        intent.putExtra(ReplyProtocol.EXTRA_IPC_MAC, macHex);
         intent.putExtra(ReplyProtocol.EXTRA_AUTH_TOKEN, authToken);
         intent.putExtra(ReplyProtocol.EXTRA_CHAT_TYPE, hint.chatType);
         intent.putExtra(ReplyProtocol.EXTRA_PEER_UID, hint.peerUid == null ? "" : hint.peerUid);
