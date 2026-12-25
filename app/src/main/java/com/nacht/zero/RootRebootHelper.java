@@ -33,13 +33,14 @@ public final class RootRebootHelper {
     public static final int ACTION_ONLY_SYSUI = 2;
     public static final int ACTION_ONLY_QQ = 3;
     public static final int ACTION_FULL_REBOOT = 4;
+    public static final int ACTION_SOFT_REBOOT_USERSPACE = 5;
 
     private static final String ROOT_OK_TOKEN = "NACHT_ROOT_OK";
 
     private static final String STOP_ALL_QQ_SCRIPT =
             "am force-stop --user all com.tencent.mobileqq >/dev/null 2>&1 || true\n"
             + "am force-stop --user all com.tencent.tim >/dev/null 2>&1 || true\n"
-            + "for U in 0 10 999 $(pm list users 2>/dev/null | sed -n 's/.*UserInfo{\\([0-9][0-9]*\\):.*/\\1/p'); do\n"
+            + "for U in 0 10 666 999 $(pm list users 2>/dev/null | sed -n 's/.*UserInfo{\\([0-9][0-9]*\\):.*/\\1/p'); do\n"
             + "  am force-stop --user \"$U\" com.tencent.mobileqq >/dev/null 2>&1 || true\n"
             + "  am force-stop --user \"$U\" com.tencent.tim >/dev/null 2>&1 || true\n"
             + "done\n"
@@ -83,9 +84,16 @@ public final class RootRebootHelper {
                             actionScript = STOP_ALL_QQ_SCRIPT;
                             successToast = "✓ 已强行停止全部 QQ / TIM（含应用分身）";
                             break;
+                        case ACTION_SOFT_REBOOT_USERSPACE:
+                            actionScript = "sync >/dev/null 2>&1 || true\n"
+                                    + "(sleep 0.25; setprop ctl.restart zygote >/dev/null 2>&1 "
+                                    + "|| setprop ctl.restart zygote64 >/dev/null 2>&1 "
+                                    + "|| killall -9 zygote64 zygote >/dev/null 2>&1) &\n";
+                            successToast = "✓ 正在软重启用户空间（免解安全 · 不丢临时 Root）...";
+                            break;
                         case ACTION_FULL_REBOOT:
                             actionScript = "svc power reboot >/dev/null 2>&1 || reboot\n";
-                            successToast = "正在重启手机以重载系统框架作用域...";
+                            successToast = "正在完整重启手机以重载系统框架作用域...";
                             break;
                         default:
                             return;
@@ -95,7 +103,7 @@ public final class RootRebootHelper {
                     if (ok) {
                         postToast(appCtx, successToast);
                     } else {
-                        postToast(appCtx, "未获取到 Root 权限，请在 Magisk / KernelSU / APatch 中授权 Nacht·零");
+                        postToast(appCtx, "未获取到 Root 权限，请在 Root 管理器（Magisk / KernelSU / SukiSU / APatch 等）中授权 Nacht·零");
                     }
                 } finally {
                     IN_FLIGHT.set(false);

@@ -33,7 +33,7 @@ import android.widget.TextView;
 
 /**
  * Pure-Native Hardware-Accelerated Apple iOS 26 "Monochrome Obsidian Clear Water-Droplet"
- * Control Panel for Nacht·零 (v1.4.4 - High-Contrast Crystal Typography Edition).
+ * Control Panel for Nacht·零 (v1.4.6 - High-Contrast Crystal Typography Edition).
  */
 public final class MainActivity extends Activity implements ModuleStatus.StatusListener {
 
@@ -41,31 +41,32 @@ public final class MainActivity extends Activity implements ModuleStatus.StatusL
 
     private static final String[] CLAUSE_SHORT_TAGS = {
             "① 封号高危",
-            "② 离线非防封",
-            "③ 风险自担"
+            "② 系统与权限",
+            "③ 免责与停用"
     };
 
     private static final String[] CLAUSE_TITLES = {
-            "Hook 注入 QQ 极易触发风控与封号",
-            "零权限纯离线与「绝非防封」声明",
-            "自愿承担封号后果与彻底免责条款"
+            "Hook 注入、冷唤醒与改包叠加封号警告",
+            "权限边界、系统框架与软重启操作风险",
+            "启用即视为同意、后果自担与停用指引"
     };
 
     private static final String[] CLAUSE_AGREE_LABELS = {
-            "已知晓封号风险 · 下一项 (2/3)",
-            "已知晓非防封声明 · 下一项 (3/3)",
-            "自愿承担封号后果 · 同意进入"
+            "知悉封号风险 · 下一项 (2/3)",
+            "知悉系统风险 · 下一项 (3/3)",
+            "自愿承担后果 · 同意进入"
     };
 
     private static final String[] CLAUSE_BODIES = {
-            "【核心高危警告】本模块必须通过 LSPosed 框架注入（Hook）QQ / TIM 客户端进程，拦截通知管道并直接调用客户端内部非公开接口完成后台静默发包与消未读。\n\n"
-                    + "• 封号与冻结后果：腾讯安全风控体系（QSec 等）对任何非官方 Hook 注入、内存挂载及内部接口调用均有严格检测。使用本模块随时可能触发风控，导致您的账号被强制下线、限制发言、短期或长期冻结（7～30 天以上），甚至直接【永久封号（永封且无法申诉解封）】！\n"
-                    + "• 账号隔离铁律：严禁在主力大号、工作业务号、高价值等级号、绑定重要游戏/财产/实名信息的账号（包括系统应用分身内的账号）上启用本模块！若执意体验，仅限使用完全可承受永久封号损失的空白测试小号。",
-            "【非官方与隐私边界】本模块仅供 Android 系统通知交互与个人技术研究学习交流，与腾讯公司（QQ / TIM）及星流（AstraFlow）/ 星河岛官方均无任何隶属、授权、认证或合作关系，严禁用于任何商业、群发或违规用途。\n\n"
-                    + "• 纯离线 ≠ 防封号：本软件全包申请 0 项系统权限、不含任何联网代码，绝不收集、存储或上传任何聊天记录与账号隐私，亦绝不篡改客户端安全组件；但「零权限纯离线」绝不代表任何防封能力——只要在 LSPosed 中对 QQ 勾选启用本模块，就客观存在被客户端自身检测并处罚封号的风险！",
-            "【责任归属与止损说明】下载、安装、在 LSPosed 中勾选激活作用域或使用本模块的任一功能，均代表您已充分知晓「Hook QQ 会导致封号」的客观风险，并属您本人完全自愿的自主行为。\n\n"
-                    + "• 后果完全自担：因使用本模块引发的一切直接或间接后果（包括但不限于 QQ / TIM 账号被冻结或永久封号、社交关系与虚拟财产损失、消息延迟或漏发、客户端闪退及系统异常）均由您本人独自承担，模块开发者与插件分发平台不提供任何防封承诺，亦不承担任何赔偿、解封或连带责任。\n"
-                    + "• 立即退出指引：若您无法接受哪怕 1% 的封号风险，请立即点击下方「不同意并退出」，前往 LSPosed 取消勾选本模块、强行停止 QQ 并彻底卸载本软件。"
+            "【核心高危警告】本模块通过 LSPosed 注入（Hook）QQ / TIM 进程并调用内部接口完成静默回消息与消未读；离线点回复时亦会在后台静默唤醒宿主与 :MSF 网络服务、主动初始化聊天内核发包。\n\n"
+                    + "• 封号与改包叠加风险：腾讯风控（QSec 等）对非官方注入、无界面冷唤醒发包及内部接口调用均有严格检测；若使用 NPatch / LSPatch 改包版 QQ、第三方修改版或同时启用其他 QQ 模块，封号概率将急剧倍增！随时可能导致强制下线、限制发言、冻结（7～30 天以上）甚至【永久封号（不可申诉解封）】！\n\n"
+                    + "• 账号隔离铁律：严禁在主力大号、工作号、高价值号或绑定重要财产/实名信息的账号（含系统应用分身账号）上启用！仅限可承受永封损失的空白测试小号体验。",
+            "【非官方、权限边界与系统风险】本模块仅供 Android 通知交互技术研究，与腾讯公司及星流（AstraFlow）/ 星河岛官方无任何隶属、授权或合作关系，严禁用于商业、群发或违规用途。\n\n"
+                    + "• 0 系统权限 ≠ 防封号：安装包清单申请 0 项安卓系统权限，无联网或遥测代码，不收集或上传任何聊天隐私；但「纯离线无权限」绝不代表防封——只要对 QQ 启用本模块，即存在被客户端自身检测封号的风险！\n\n"
+                    + "• 系统框架与重启数据风险：勾选「系统框架」（system）会向 Android 核心服务（system_server）挂载通知与按需唤醒钩子，在少数定制或测试版固件上存在小概率引发通知异常或软重启（需进救砖模式禁用）的风险。仅主动使用「快捷重启」时需授 Root 权限；执行「软重启用户空间」或「完整重启手机」会立即关闭全部运行中应用（未保存的文档或游戏数据将丢失），且【免解临时 Root 设备误点「完整重启手机」会直接掉临时 Root】！",
+            "【启用即视为同意与彻底免责】无论是否打开过本应用面板，只要安装并在 LSPosed 管理器中启用本模块或勾选任一作用域，钩子即按配置挂载生效，视为您已完整阅读并无条件同意全部条款，均属个人自愿行为。\n\n"
+                    + "• 后果完全自担：因使用本模块引发的一切直接或间接后果（含账号冻结或永封、叠加改包封禁、虚拟财产损失、冷唤醒超时漏发、未保存数据丢失、临时 Root 失效及系统异常）均由您独自承担；开发者与分发平台不作任何防封或可用性担保，不承担任何赔偿、解封或连带责任。\n\n"
+                    + "• 彻底停用指引：仅在面板内点退出不会关闭 LSPosed 开关！若不接受风险，请点击退出并前往 LSPosed 取消勾选本模块，重启系统或强行停止 QQ 后卸载本软件。"
     };
 
     private LiquidGlassUi.SceneController mScene;
@@ -86,8 +87,10 @@ public final class MainActivity extends Activity implements ModuleStatus.StatusL
     private boolean mSequentialFlow = true;
 
     private FrameLayout mQuickRebootOverlay;
-    private TextView mFullRebootTitleTv;
     private boolean mFullRebootConfirmArmed = false;
+    private TextView mFullRebootTitleTv;
+    private boolean mSoftRebootConfirmArmed = false;
+    private TextView mSoftRebootTitleTv;
     private TextView mTimerBadge;
     private LiquidGlassUi.SpecularGlassDrawable mTimerBadgeGlass;
     private TextView mAgreeBtn;
@@ -169,7 +172,8 @@ public final class MainActivity extends Activity implements ModuleStatus.StatusL
         contentCol.setClipChildren(false);
         contentCol.setClipToPadding(false);
         final int baseHorizPad = dp(16);
-        int topInset = Math.max(dp(44), getSystemDimenPx("status_bar_height") + dp(14));
+        final int minStatusTop = Math.max(dp(34), getSystemDimenPx("status_bar_height"));
+        int topInset = minStatusTop + dp(14);
         int botInset = Math.max(dp(24), getSystemDimenPx("navigation_bar_height") + dp(16));
         contentCol.setPadding(baseHorizPad, topInset, baseHorizPad, botInset);
         if (Build.VERSION.SDK_INT >= 30) {
@@ -183,7 +187,7 @@ public final class MainActivity extends Activity implements ModuleStatus.StatusL
                         );
                         int padLeft = baseHorizPad + Math.max(0, sys.left);
                         int padRight = baseHorizPad + Math.max(0, sys.right);
-                        int padTop = Math.max(dp(22), sys.top + dp(14));
+                        int padTop = Math.max(minStatusTop, sys.top) + dp(14);
                         int padBot = Math.max(dp(20), sys.bottom + dp(16));
                         v.setPadding(padLeft, padTop, padRight, padBot);
                     }
@@ -346,13 +350,20 @@ public final class MainActivity extends Activity implements ModuleStatus.StatusL
         if (Build.VERSION.SDK_INT < 33) {
             return;
         }
+        boolean disclaimerReviewOpen = !mModalLocked
+                && mDisclaimerOverlay != null && mDisclaimerOverlay.getVisibility() == View.VISIBLE;
         boolean interceptBack = mModalLocked
+                || disclaimerReviewOpen
                 || (mQuickRebootOverlay != null && mQuickRebootOverlay.getVisibility() == View.VISIBLE);
         if (interceptBack && mApi33BackCookie == null) {
             mApi33BackCookie = Api33BackHelper.register(this, new Runnable() {
                 @Override
                 public void run() {
                     if (mModalLocked) {
+                        return;
+                    }
+                    if (mDisclaimerOverlay != null && mDisclaimerOverlay.getVisibility() == View.VISIBLE) {
+                        closeMandatoryDisclaimerModal();
                         return;
                     }
                     if (mQuickRebootOverlay != null && mQuickRebootOverlay.getVisibility() == View.VISIBLE) {
@@ -414,6 +425,10 @@ public final class MainActivity extends Activity implements ModuleStatus.StatusL
         if (mModalLocked) {
             return;
         }
+        if (!mModalLocked && mDisclaimerOverlay != null && mDisclaimerOverlay.getVisibility() == View.VISIBLE) {
+            closeMandatoryDisclaimerModal();
+            return;
+        }
         if (mQuickRebootOverlay != null && mQuickRebootOverlay.getVisibility() == View.VISIBLE) {
             closeQuickRebootModal();
             return;
@@ -434,7 +449,18 @@ public final class MainActivity extends Activity implements ModuleStatus.StatusL
 
         Bitmap avatarBmp = null;
         try {
-            avatarBmp = BitmapFactory.decodeResource(getResources(), R.drawable.app_avatar);
+            int targetPx = Math.max(64, dp(50));
+            BitmapFactory.Options boundsOpts = new BitmapFactory.Options();
+            boundsOpts.inJustDecodeBounds = true;
+            BitmapFactory.decodeResource(getResources(), R.drawable.app_avatar, boundsOpts);
+            BitmapFactory.Options decodeOpts = new BitmapFactory.Options();
+            int sample = 1;
+            while ((boundsOpts.outWidth / (sample * 2)) >= targetPx
+                    && (boundsOpts.outHeight / (sample * 2)) >= targetPx) {
+                sample *= 2;
+            }
+            decodeOpts.inSampleSize = sample;
+            avatarBmp = BitmapFactory.decodeResource(getResources(), R.drawable.app_avatar, decodeOpts);
         } catch (Throwable ignored) {
         }
         LiquidGlassUi.RoundedAvatarView avatarView = new LiquidGlassUi.RoundedAvatarView(this, avatarBmp, 15f);
@@ -464,7 +490,7 @@ public final class MainActivity extends Activity implements ModuleStatus.StatusL
         topRow.addView(titleCol, titleColLp);
 
         TextView verPill = new TextView(this);
-        verPill.setText("v1.4.4");
+        verPill.setText("v1.4.6");
         verPill.setTextColor(Color.WHITE);
         verPill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.8f);
         verPill.setTypeface(Typeface.DEFAULT_BOLD);
@@ -541,7 +567,7 @@ public final class MainActivity extends Activity implements ModuleStatus.StatusL
         top.setGravity(Gravity.CENTER_VERTICAL);
 
         TextView head = new TextView(this);
-        head.setText("⛔ 封号高危提示 · 严禁用于主力大号");
+        head.setText("⛔ 高危封号警告 · 严禁用于大号");
         head.setTextColor(0xFFFFE4E6);
         head.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
         head.setTypeface(Typeface.DEFAULT_BOLD);
@@ -549,7 +575,7 @@ public final class MainActivity extends Activity implements ModuleStatus.StatusL
         top.addView(head, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         TextView action = new TextView(this);
-        action.setText("必读免责声明 ›");
+        action.setText("免责声明 ›");
         action.setTextColor(0xFFFFCCD5);
         action.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.8f);
         action.setTypeface(Typeface.DEFAULT_BOLD);
@@ -558,7 +584,7 @@ public final class MainActivity extends Activity implements ModuleStatus.StatusL
         banner.addView(top);
 
         TextView desc = new TextView(this);
-        desc.setText("本模块需通过 LSPosed 注入（Hook）QQ / TIM 进程实现后台发包，随时可能触发腾讯风控导致账号冻结甚至永久封号，请仅在可承受封禁损失的测试小号上启用，风险完全自担。");
+        desc.setText("Hook 注入 QQ / TIM 后台发包随时可能触发腾讯风控导致冻结或永封（叠加改包或其他模块风险更高），仅限测试小号使用，风险自担。");
         desc.setTextColor(0xFAFFF1F2);
         desc.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.1f);
         desc.setLineSpacing(dp(2.8f), 1f);
@@ -657,8 +683,8 @@ public final class MainActivity extends Activity implements ModuleStatus.StatusL
 
         LinearLayout row1 = new LinearLayout(this);
         row1.setOrientation(LinearLayout.HORIZONTAL);
-        TextView pillModel = createEnvCapsulePill("机型：" + fullModel);
-        TextView pillSys = createEnvCapsulePill("系统：Android " + release + " (API " + sdkInt + ")");
+        TextView pillModel = createEnvCapsulePill("机型：" + fullModel, false);
+        TextView pillSys = createEnvCapsulePill("安卓：" + release + " (API " + sdkInt + ")", false);
         LinearLayout.LayoutParams leftColLp1 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         leftColLp1.setMarginEnd(dp(8));
         row1.addView(pillModel, leftColLp1);
@@ -672,8 +698,8 @@ public final class MainActivity extends Activity implements ModuleStatus.StatusL
         );
         row2Lp.topMargin = dp(8);
 
-        TextView pillFw = createEnvCapsulePill("固件：" + firmware);
-        mEnvFrameworkPill = createEnvCapsulePill("框架：检测中...");
+        TextView pillFw = createEnvCapsulePill("固件：" + firmware, true);
+        mEnvFrameworkPill = createEnvCapsulePill("框架：检测中...", false);
         LinearLayout.LayoutParams leftColLp2 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         leftColLp2.setMarginEnd(dp(8));
         row2.addView(pillFw, leftColLp2);
@@ -698,14 +724,14 @@ public final class MainActivity extends Activity implements ModuleStatus.StatusL
         return card;
     }
 
-    private TextView createEnvCapsulePill(String text) {
+    private TextView createEnvCapsulePill(String text, boolean middleEllipsize) {
         TextView tv = new TextView(this);
         tv.setText(text);
         tv.setTextColor(Color.WHITE);
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.7f);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.6f);
         tv.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         tv.setSingleLine(true);
-        tv.setEllipsize(TextUtils.TruncateAt.END);
+        tv.setEllipsize(middleEllipsize ? TextUtils.TruncateAt.MIDDLE : TextUtils.TruncateAt.END);
         tv.setPadding(dp(11), dp(9.5f), dp(11), dp(9.5f));
         applyCrispShadow(tv, false);
         LiquidGlassUi.bindGlass(
@@ -731,9 +757,9 @@ public final class MainActivity extends Activity implements ModuleStatus.StatusL
             mHeroStatusDesc.setText("未检测到 libxposed API 102 服务连接。请确认已安装支持 API 102 的新版 LSPosed，并在管理器中启用本模块。");
             mHeroScopeActionBtn.setVisibility(View.GONE);
 
-            mEnvFrameworkPill.setText("框架：未激活 (需 API 102)");
+            mEnvFrameworkPill.setText("框架：未激活");
             mEnvFrameworkPill.setTextColor(0xFFFFCCD5);
-            mEnvLspCheckBanner.setText("✕ LSPosed 版本检查：未连接框架服务（本模块与星流均要求 LSPosed API ≥ 102）");
+            mEnvLspCheckBanner.setText("✕ 未连接框架服务：本模块与星流均要求 LSPosed API ≥ 102");
             mEnvLspCheckBanner.setTextColor(0xFFFFE4E6);
             if (mEnvCheckGlass != null) {
                 mEnvCheckGlass.setTint(0.92f, 0.16f, 0.32f, 0.12f);
@@ -751,9 +777,9 @@ public final class MainActivity extends Activity implements ModuleStatus.StatusL
                     + ")，低于所需的 API 102，请升级至新版 LSPosed 框架。");
             mHeroScopeActionBtn.setVisibility(View.GONE);
 
-            mEnvFrameworkPill.setText("框架：" + fwName + " API " + snap.apiVersion);
+            mEnvFrameworkPill.setText("框架：" + fwName + " · " + snap.apiVersion);
             mEnvFrameworkPill.setTextColor(0xFFFDE68A);
-            mEnvLspCheckBanner.setText("⚠ LSPosed 版本检查未通过：当前 API " + snap.apiVersion + " 低于最低要求 API 102");
+            mEnvLspCheckBanner.setText("⚠ 框架版本过低：当前 API " + snap.apiVersion + "，需升级至 API 102+");
             mEnvLspCheckBanner.setTextColor(0xFFFEF3C7);
             if (mEnvCheckGlass != null) {
                 mEnvCheckGlass.setTint(0.95f, 0.62f, 0.10f, 0.12f);
@@ -761,7 +787,7 @@ public final class MainActivity extends Activity implements ModuleStatus.StatusL
             return;
         }
 
-        mEnvFrameworkPill.setText("框架：" + fwName + " API " + snap.apiVersion);
+        mEnvFrameworkPill.setText("框架：" + fwName + " · " + snap.apiVersion);
         mEnvFrameworkPill.setTextColor(Color.WHITE);
 
         boolean hasQq = snap.hasQqOrTimScope();
@@ -771,37 +797,62 @@ public final class MainActivity extends Activity implements ModuleStatus.StatusL
             if (mHeroStatusGlass != null) {
                 mHeroStatusGlass.setTint(0.95f, 0.62f, 0.10f, 0.13f);
             }
-            mHeroStatusHead.setText("● " + fwName + " API " + snap.apiVersion + " 校验通过 · 待勾选 QQ");
+            mHeroStatusHead.setText("● " + fwName + " API " + snap.apiVersion + " · 待勾选 QQ");
             mHeroStatusHead.setTextColor(0xFFFDE68A);
-            mHeroStatusDesc.setText("LSPosed" + fwVerSuffix + " 版本检查已通过，但作用域尚未包含 QQ / TIM，点击下方按钮或前往管理器勾选即可生效。");
+            mHeroStatusDesc.setText("框架校验已通过，尚未勾选 QQ / TIM 作用域，点击下方按钮或前往管理器勾选即可。");
             mHeroScopeActionBtn.setVisibility(View.VISIBLE);
 
-            mEnvLspCheckBanner.setText("✓ LSPosed 版本检查通过：" + fwName + fwVerSuffix
-                    + " (API " + snap.apiVersion + " ≥ 102) · 待授权 QQ 作用域");
+            mEnvLspCheckBanner.setText("✓ 环境校验通过：" + fwName + fwVerSuffix
+                    + " (API " + snap.apiVersion + ") · 待勾选 QQ 作用域");
             mEnvLspCheckBanner.setTextColor(0xFFFEF3C7);
             if (mEnvCheckGlass != null) {
                 mEnvCheckGlass.setTint(0.95f, 0.62f, 0.10f, 0.12f);
             }
         } else {
+            String liveSysBeat = ModuleStatus.queryLiveSystemServerHeartbeat(this);
+            boolean sysAlive = !TextUtils.isEmpty(liveSysBeat);
+            boolean effectiveSysScope = hasSys || sysAlive;
+
             if (mHeroStatusGlass != null) {
-                mHeroStatusGlass.setTint(0.08f, 0.78f, 0.52f, 0.10f);
+                if (sysAlive) {
+                    mHeroStatusGlass.setTint(0.08f, 0.78f, 0.52f, 0.10f);
+                } else {
+                    mHeroStatusGlass.setTint(0.95f, 0.62f, 0.10f, 0.13f);
+                }
             }
-            mHeroStatusHead.setText("● " + fwName + " API " + snap.apiVersion + " 已就绪 · 全功能默认开启");
-            mHeroStatusHead.setTextColor(0xFF86EFAC);
-            mHeroStatusDesc.setText(hasSys
-                    ? "QQ 与系统框架双作用域已挂载，私聊、群聊直回及自动收岛均已就绪。"
-                    : "QQ 作用域已挂载；建议补勾「系统框架」以支持强杀后台离线推送唤醒。");
-            mHeroScopeActionBtn.setVisibility(hasSys ? View.GONE : View.VISIBLE);
-            if (!hasSys) {
+            mHeroStatusHead.setText(sysAlive
+                    ? ("● " + fwName + " API " + snap.apiVersion + " · 双作用域已就绪")
+                    : ("● " + fwName + " API " + snap.apiVersion + " · 待激活系统框架"));
+            mHeroStatusHead.setTextColor(sysAlive ? 0xFF86EFAC : 0xFFFDE68A);
+
+            if (sysAlive) {
+                mHeroStatusDesc.setText("私聊与群聊星河岛直回、免开自启动离线回复及多端已读消通知均已生效。");
+            } else if (snap.hasOnlyAndroidWithoutSystem()) {
+                mHeroStatusDesc.setText("当前误勾了「Android 系统」（android），并非系统服务！请点下方按钮补勾「系统框架」（system），再整机重启或软重启用户空间。");
+            } else if (hasSys) {
+                mHeroStatusDesc.setText("已勾选「系统框架」，但本次开机尚未生效；请整机重启，免解设备请点下方「快捷重启 → 软重启用户空间」。");
+            } else {
+                mHeroStatusDesc.setText("QQ 作用域已就绪；请补勾「系统框架」（system）并整机重启或软重启用户空间，以支持杀后台离线回复。");
+            }
+
+            mHeroScopeActionBtn.setVisibility(effectiveSysScope ? View.GONE : View.VISIBLE);
+            if (!effectiveSysScope) {
                 mHeroScopeActionBtn.setText("一键补勾「系统框架」作用域");
             }
 
-            String scopeTag = hasSys ? "QQ + 系统框架已挂载" : "QQ 已挂载 (系统框架未勾)";
-            mEnvLspCheckBanner.setText("✓ LSPosed 版本检查通过：" + fwName + fwVerSuffix
-                    + " (API " + snap.apiVersion + " ≥ 102) · " + scopeTag);
-            mEnvLspCheckBanner.setTextColor(0xFFBBF7D0);
-            if (mEnvCheckGlass != null) {
-                mEnvCheckGlass.setTint(0.08f, 0.78f, 0.52f, 0.09f);
+            if (sysAlive) {
+                mEnvLspCheckBanner.setText("✓ 环境校验通过：" + fwName + fwVerSuffix
+                        + " (API " + snap.apiVersion + ") · QQ 与系统框架均在线");
+                mEnvLspCheckBanner.setTextColor(0xFFBBF7D0);
+                if (mEnvCheckGlass != null) {
+                    mEnvCheckGlass.setTint(0.08f, 0.78f, 0.52f, 0.09f);
+                }
+            } else {
+                mEnvLspCheckBanner.setText("⚠ 系统框架尚未生效：请勾选「系统框架」并整机重启或软重启用户空间");
+                mEnvLspCheckBanner.setTextColor(0xFFFEF3C7);
+                if (mEnvCheckGlass != null) {
+                    mEnvCheckGlass.setTint(0.95f, 0.62f, 0.10f, 0.12f);
+                }
             }
         }
     }
@@ -851,7 +902,7 @@ public final class MainActivity extends Activity implements ModuleStatus.StatusL
         textCol.addView(titleTv);
 
         TextView subTv = new TextView(this);
-        subTv.setText("一键重载系统界面与 QQ 双进程作用域");
+        subTv.setText("一键重载 QQ、系统界面或软重启系统框架（需 Root 权限）");
         subTv.setTextColor(0xF0F1F5F9);
         subTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.3f);
         subTv.setPadding(0, dp(3), 0, 0);
@@ -913,7 +964,7 @@ public final class MainActivity extends Activity implements ModuleStatus.StatusL
         ));
 
         TextView subTv = new TextView(this);
-        subTv.setText("需要 Root 权限以重新加载模块作用域");
+        subTv.setText("需 Root 权限 · 软重启或整机重启前请先保存其他应用数据");
         subTv.setGravity(Gravity.CENTER);
         subTv.setTextColor(0xEBF1F5F9);
         subTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.3f);
@@ -923,9 +974,24 @@ public final class MainActivity extends Activity implements ModuleStatus.StatusL
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ));
 
-        sheet.addView(createRebootOptionCard(
+        ScrollView optionsScroll = new ScrollView(this) {
+            @Override
+            protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+                int screenH = getResources().getDisplayMetrics().heightPixels;
+                int maxH = Math.max(dp(240), (int) (screenH * 0.62f));
+                int cappedSpec = MeasureSpec.makeMeasureSpec(maxH, MeasureSpec.AT_MOST);
+                super.onMeasure(widthMeasureSpec, cappedSpec);
+            }
+        };
+        optionsScroll.setVerticalScrollBarEnabled(false);
+
+        LinearLayout optionsCol = new LinearLayout(this);
+        optionsCol.setOrientation(LinearLayout.VERTICAL);
+        optionsCol.setClipChildren(false);
+
+        optionsCol.addView(createRebootOptionCard(
                 "同时重启系统界面与 QQ",
-                "更新模块或首次激活作用域后一键生效",
+                "日常更新模块或重载 QQ 与星河岛通知渲染时一键生效",
                 "推荐",
                 true,
                 false,
@@ -938,9 +1004,9 @@ public final class MainActivity extends Activity implements ModuleStatus.StatusL
                 }
         ), cardLayoutParams(dp(10)));
 
-        sheet.addView(createRebootOptionCard(
+        optionsCol.addView(createRebootOptionCard(
                 "仅重启系统界面",
-                "重新加载 SystemUI 流体云与星河岛通知卡片渲染",
+                "重新加载系统状态栏（SystemUI）与星河岛通知卡片渲染",
                 null,
                 false,
                 false,
@@ -953,9 +1019,9 @@ public final class MainActivity extends Activity implements ModuleStatus.StatusL
                 }
         ), cardLayoutParams(dp(10)));
 
-        sheet.addView(createRebootOptionCard(
+        optionsCol.addView(createRebootOptionCard(
                 "仅重启 QQ / TIM",
-                "强行停止宿主后台进程，下次打开即挂载最新直回钩子",
+                "强行停止宿主后台进程（含应用分身），下次唤醒即挂载最新钩子",
                 null,
                 false,
                 false,
@@ -968,10 +1034,41 @@ public final class MainActivity extends Activity implements ModuleStatus.StatusL
                 }
         ), cardLayoutParams(dp(10)));
 
-        sheet.addView(createRebootOptionCard(
-                "重启手机（重载系统框架）",
-                "首次勾选「系统框架」作用域后需整机重启生效",
-                null,
+        View softRebootCard = createRebootOptionCard(
+                "软重启用户空间",
+                "重载系统框架且不经内核重启，免解临时 Root 设备专用",
+                "免解推荐",
+                false,
+                false,
+                new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        if (!mSoftRebootConfirmArmed) {
+                            mSoftRebootConfirmArmed = true;
+                            if (mSoftRebootTitleTv != null) {
+                                mSoftRebootTitleTv.setText("⚠️ 再次点击确认软重启用户空间");
+                                mSoftRebootTitleTv.setTextColor(0xFFFDE68A);
+                            }
+                            return;
+                        }
+                        closeQuickRebootModal();
+                        RootRebootHelper.execute(MainActivity.this, RootRebootHelper.ACTION_SOFT_REBOOT_USERSPACE);
+                    }
+                }
+        );
+        if (softRebootCard instanceof ViewGroup && ((ViewGroup) softRebootCard).getChildCount() > 0) {
+            View topRow = ((ViewGroup) softRebootCard).getChildAt(0);
+            if (topRow instanceof ViewGroup && ((ViewGroup) topRow).getChildCount() > 0
+                    && ((ViewGroup) topRow).getChildAt(0) instanceof TextView) {
+                mSoftRebootTitleTv = (TextView) ((ViewGroup) topRow).getChildAt(0);
+            }
+        }
+        optionsCol.addView(softRebootCard, cardLayoutParams(dp(10)));
+
+        optionsCol.addView(createRebootOptionCard(
+                "完整重启手机",
+                "常规解锁 Root 重载系统框架使用；免解设备点此会掉 Root",
+                "免解勿点",
                 false,
                 true,
                 new View.OnClickListener() {
@@ -980,7 +1077,7 @@ public final class MainActivity extends Activity implements ModuleStatus.StatusL
                         if (!mFullRebootConfirmArmed) {
                             mFullRebootConfirmArmed = true;
                             if (mFullRebootTitleTv != null) {
-                                mFullRebootTitleTv.setText("⚠️ 再次点击确认立即重启手机");
+                                mFullRebootTitleTv.setText("⚠️ 再次点击确认立即重启整机");
                                 mFullRebootTitleTv.setTextColor(0xFFFFCCD5);
                             }
                             return;
@@ -989,7 +1086,18 @@ public final class MainActivity extends Activity implements ModuleStatus.StatusL
                         RootRebootHelper.execute(MainActivity.this, RootRebootHelper.ACTION_FULL_REBOOT);
                     }
                 }
-        ), cardLayoutParams(dp(14)));
+        ), cardLayoutParams(0));
+
+        optionsScroll.addView(optionsCol, new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+        ));
+        LinearLayout.LayoutParams oslp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        oslp.bottomMargin = dp(14);
+        sheet.addView(optionsScroll, oslp);
 
         TextView cancelBtn = new TextView(this);
         cancelBtn.setText("取消");
@@ -1100,8 +1208,13 @@ public final class MainActivity extends Activity implements ModuleStatus.StatusL
         if (mQuickRebootOverlay == null || mModalLocked) return;
         mFullRebootConfirmArmed = false;
         if (mFullRebootTitleTv != null) {
-            mFullRebootTitleTv.setText("重启手机（重载系统框架）");
+            mFullRebootTitleTv.setText("完整重启手机");
             mFullRebootTitleTv.setTextColor(Color.WHITE);
+        }
+        mSoftRebootConfirmArmed = false;
+        if (mSoftRebootTitleTv != null) {
+            mSoftRebootTitleTv.setText("软重启用户空间");
+            mSoftRebootTitleTv.setTextColor(Color.WHITE);
         }
         if (mBlurTargetStage != null && Build.VERSION.SDK_INT >= 31) {
             try {
@@ -1116,6 +1229,7 @@ public final class MainActivity extends Activity implements ModuleStatus.StatusL
 
     private void closeQuickRebootModal() {
         mFullRebootConfirmArmed = false;
+        mSoftRebootConfirmArmed = false;
         if (mQuickRebootOverlay != null) {
             mQuickRebootOverlay.setVisibility(View.GONE);
         }
@@ -1290,12 +1404,12 @@ public final class MainActivity extends Activity implements ModuleStatus.StatusL
         LiquidGlassUi.bindGlass(card, mScene, LiquidGlassUi.SpecularGlassDrawable.standardCard(this, 28f), 9f);
         addGroupHeader(card, "星河岛无缝配对三步核对", 0xF2F1F5F9);
 
-        addGuideStep(card, "1", "确认 LSPosed API 102 与作用域（注意封号风险）",
-                "本模块采用现代 libxposed API 102 架构，需在 LSPosed 中勾选「QQ」（或 TIM）与「系统框架」并重启一次 QQ 生效。⚠️ 勾选 QQ 作用域即会注入客户端进程，存在触发风控导致冻结或永久封号风险，严禁在主力大号上启用！", true);
-        addGuideStep(card, "2", "开启星流「通知上岛」",
-                "打开星流 App →「星河岛」→「通知上岛」，勾选 QQ（建议同时开启「首条通知自动展开」与「屏蔽系统横幅」）。", true);
-        addGuideStep(card, "3", "全自动直回与收岛",
-                "收到好友私聊或群聊通知时，直接在星河岛卡片输入框发送即可静默回消息、自动消未读并收回胶囊，全程零切屏。", false);
+        addGuideStep(card, "1", "勾选双作用域并激活系统框架",
+                "在 LSPosed 中勾选「QQ」（或 TIM，双开需一并勾选分身）与「系统框架」。首次勾选「系统框架」须整机重启，免解临时 Root 设备请用「快捷重启 → 软重启用户空间」。", true);
+        addGuideStep(card, "2", "开启 QQ 消息内容显示与星流「通知上岛」",
+                "确认 QQ 设置内已开启「通知显示消息内容」；再打开星流 App →「星河岛」→「通知上岛」勾选 QQ（双开需同步开启分身开关，建议开启「首条通知自动展开」与「屏蔽系统横幅」）。", true);
+        addGuideStep(card, "3", "免自启动离线直回与多端自动消通知",
+                "无需开启 QQ 自启动，收到私聊或群聊通知即可在星河岛直接打字发送并自动收岛（开机后未打开过 QQ 时首条冷唤醒回复约需 3～8 秒）；手机或电脑已读后残留通知亦会自动消退。", false);
         return card;
     }
 
@@ -1308,7 +1422,7 @@ public final class MainActivity extends Activity implements ModuleStatus.StatusL
                 card, mScene,
                 LiquidGlassUi.SpecularGlassDrawable.tintedCard(this, 28f, 0.92f, 0.16f, 0.32f, 0.08f), 9f
         );
-        addGroupHeader(card, "⛔ Hook QQ 封号高危警示与分项免责声明（点击单块可独立重读）", 0xFFFFCCD5);
+        addGroupHeader(card, "⛔ 封号与系统风险免责声明（点击单块可查阅）", 0xFFFFCCD5);
 
         for (int i = 0; i < CLAUSE_TITLES.length; i++) {
             final int idx = i;
@@ -1321,7 +1435,7 @@ public final class MainActivity extends Activity implements ModuleStatus.StatusL
         }
 
         TextView reopenAllBtn = new TextView(this);
-        reopenAllBtn.setText("重新依次弹出全部 3 项免责声明 (10s / 4s / 4s)");
+        reopenAllBtn.setText("重新完整阅读全部 3 项声明 (10s / 4s / 4s)");
         reopenAllBtn.setGravity(Gravity.CENTER);
         reopenAllBtn.setTextColor(Color.WHITE);
         reopenAllBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.3f);
@@ -1433,7 +1547,7 @@ public final class MainActivity extends Activity implements ModuleStatus.StatusL
         mDisclaimerModalCard.addView(headRow);
 
         TextView redAlertStrip = new TextView(this);
-        redAlertStrip.setText("⛔ 严正警告：Hook 注入 QQ 极易触发官方风控导致冻结或永久封号！请勿在主力大号使用！");
+        redAlertStrip.setText("⛔ 高危警告：Hook 注入 QQ 随时可能触发风控冻结或永久封号，严禁用于主力大号！");
         redAlertStrip.setTextColor(Color.WHITE);
         redAlertStrip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.1f);
         redAlertStrip.setTypeface(Typeface.DEFAULT_BOLD);
@@ -1574,7 +1688,8 @@ public final class MainActivity extends Activity implements ModuleStatus.StatusL
             mQuickRebootOverlay.setVisibility(View.GONE);
         }
 
-        mModalLocked = true;
+        final boolean isReviewAfterAccept = !sequentialMode && mUiPrefs != null && mUiPrefs.isDisclaimerAccepted();
+        mModalLocked = !isReviewAfterAccept;
         mActiveClauseIndex = blockIndex;
         mSequentialFlow = sequentialMode;
 
@@ -1595,7 +1710,7 @@ public final class MainActivity extends Activity implements ModuleStatus.StatusL
                 TextView p = mStepIndicatorPills[i];
                 LiquidGlassUi.SpecularGlassDrawable g = mStepIndicatorGlass != null ? mStepIndicatorGlass[i] : null;
                 if (sequentialMode && i < blockIndex) {
-                    p.setText("✓ " + CLAUSE_TITLES[i].substring(0, 4));
+                    p.setText("✓ " + CLAUSE_SHORT_TAGS[i].substring(2));
                     p.setTextColor(0xFF86EFAC);
                     if (g != null) g.setTint(0.08f, 0.78f, 0.52f, 0.18f);
                 } else if (i == blockIndex) {
@@ -1613,7 +1728,9 @@ public final class MainActivity extends Activity implements ModuleStatus.StatusL
         mModalHeaderTitle.setText("⚠️ 免责声明 · 第 " + humanNum + "/" + total + " 项");
         mModalHeaderSub.setText(sequentialMode
                 ? ("当前第 " + humanNum + "/" + total + " 项 · 本项须独立阅读 " + reqSec + " 秒")
-                : ("独立区块强制阅读模式（第 " + humanNum + " 项 · " + reqSec + " 秒倒计时）"));
+                : (isReviewAfterAccept
+                        ? ("单块独立查阅模式（第 " + humanNum + " 项 · 已确认生效中）")
+                        : ("单块独立重读模式（第 " + humanNum + " 项 · 须读满 " + reqSec + " 秒）")));
 
         mModalClauseHeading.setText(humanNum + ". " + CLAUSE_TITLES[blockIndex]);
         mModalClauseBody.setText(CLAUSE_BODIES[blockIndex]);
@@ -1622,7 +1739,6 @@ public final class MainActivity extends Activity implements ModuleStatus.StatusL
         }
 
         if (mModalExitOrCancelBtn != null) {
-            boolean isReviewAfterAccept = !sequentialMode && mUiPrefs != null && mUiPrefs.isDisclaimerAccepted();
             mModalExitOrCancelBtn.setText(isReviewAfterAccept ? "撤销同意并退出" : "不同意并退出");
         }
         mDisclaimerOverlay.setVisibility(View.VISIBLE);
@@ -1641,6 +1757,21 @@ public final class MainActivity extends Activity implements ModuleStatus.StatusL
                     .setDuration(230L)
                     .setInterpolator(new DecelerateInterpolator())
                     .start();
+        }
+
+        if (isReviewAfterAccept) {
+            mAgreeBtn.setEnabled(true);
+            mAgreeBtn.setText("已知晓并关闭");
+            mAgreeBtn.setTextColor(Color.WHITE);
+            if (mAgreeBtnGlass != null) {
+                mAgreeBtnGlass.setTint(1f, 1f, 1f, 0.18f);
+            }
+            mTimerBadge.setText("已确认");
+            mTimerBadge.setTextColor(0xFF86EFAC);
+            if (mTimerBadgeGlass != null) {
+                mTimerBadgeGlass.setTint(0.08f, 0.78f, 0.52f, 0.20f);
+            }
+            return;
         }
 
         mAgreeBtn.setEnabled(false);
@@ -1675,7 +1806,7 @@ public final class MainActivity extends Activity implements ModuleStatus.StatusL
                 if (mAgreeBtnGlass != null) {
                     mAgreeBtnGlass.setTint(1f, 1f, 1f, 0.18f);
                 }
-                mTimerBadge.setText("已满" + reqSec + "s");
+                mTimerBadge.setText("已满 " + reqSec + "s");
                 mTimerBadge.setTextColor(0xFF86EFAC);
                 if (mTimerBadgeGlass != null) {
                     mTimerBadgeGlass.setTint(0.08f, 0.78f, 0.52f, 0.20f);

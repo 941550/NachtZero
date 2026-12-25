@@ -17,9 +17,10 @@ public final class ReplyProtocol {
 
     public static final String LOCAL_UI_PREF = "nacht_zero_local_ui";
     public static final String HOST_PEER_CACHE_PREF = "nacht_zero_peer_cache";
-    public static final String KEY_DISCLAIMER_ACCEPTED = "disclaimer_accepted_v4";
+    public static final String KEY_DISCLAIMER_ACCEPTED = "disclaimer_accepted_v5";
 
-    public static final long COLD_WAKE_TIMEOUT_MS = 5_200L;
+    public static final long COLD_WAKE_TIMEOUT_MS = 15_500L;
+    public static final String RELEASE_HOLD_CHANNEL_ID = "__nachtzero_release_hold__";
 
     // Notification & Intent markers
     public static final String REMOTE_INPUT_KEY = "qq_island_remote_input_text";
@@ -68,32 +69,14 @@ public final class ReplyProtocol {
      * Chromium sandboxes, video/zplan) so PendingIntent deep-cloning & notification hooks only mount
      * in the main process and push/notification sub-processes.
      */
+    /**
+     * Strictly mounts QqProcessHook ONLY in the main QQ / TIM process (0 hooks, 0 threads, and 0
+     * PendingIntent caches inside :MSF, :push, :qzone, :av, :tool, :peak, :mini, or any sub-process;
+     * sub-process or vendor offline notifications are handled zero-overhead by SystemServerHook).
+     */
     public static boolean shouldHookQqProcess(String hostPkg, String procName) {
         if (TextUtils.isEmpty(hostPkg)) return false;
-        if (TextUtils.isEmpty(procName) || hostPkg.equals(procName)) {
-            return true;
-        }
-        int colon = procName.indexOf(':');
-        if (colon < 0 || colon + 1 >= procName.length()) {
-            return true;
-        }
-        String suffix = procName.substring(colon + 1).toLowerCase();
-        if (suffix.startsWith("tool")
-                || suffix.startsWith("peak")
-                || suffix.startsWith("mini")
-                || suffix.startsWith("wxa")
-                || suffix.startsWith("sandbox")
-                || suffix.startsWith("privileged_process")
-                || suffix.startsWith("isolated_process")
-                || suffix.startsWith("webview")
-                || suffix.startsWith("video")
-                || suffix.startsWith("zplan")
-                || suffix.startsWith("qqfav")
-                || suffix.startsWith("troopbar")
-                || suffix.startsWith("opensdk")) {
-            return false;
-        }
-        return true;
+        return TextUtils.isEmpty(procName) || hostPkg.equals(procName);
     }
 
     public static boolean isSupportedOp(String op) {

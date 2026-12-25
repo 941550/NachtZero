@@ -11,6 +11,7 @@ import java.lang.reflect.Modifier;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Modern libxposed API 102 hook helper wrapping XposedInterface interceptor chains.
@@ -29,6 +30,8 @@ public final class HookCompat {
 
     private static volatile XposedInterface sBridge;
     private static final Set<Executable> HOOKED_EXECUTABLES = Collections.synchronizedSet(new HashSet<Executable>());
+    private static final ConcurrentHashMap<String, Object> FIELD_CACHE = new ConcurrentHashMap<>(64);
+    private static final Object MISSING_FIELD_SENTINEL = new Object();
 
     public static void attach(XposedInterface bridge) {
         if (bridge != null) {
@@ -67,17 +70,36 @@ public final class HookCompat {
 
     public static Object getObjectField(Object target, String fieldName) {
         if (target == null || fieldName == null) return null;
-        Class<?> cur = target.getClass();
+        Class<?> leafCls = target.getClass();
+        String cacheKey = leafCls.getName() + "#" + fieldName;
+        Object cached = FIELD_CACHE.get(cacheKey);
+        if (cached == MISSING_FIELD_SENTINEL) {
+            return null;
+        }
+        if (cached instanceof Field) {
+            try {
+                return ((Field) cached).get(target);
+            } catch (Throwable ignored) {
+                return null;
+            }
+        }
+        Class<?> cur = leafCls;
         while (cur != null && cur != Object.class) {
             try {
                 Field f = cur.getDeclaredField(fieldName);
                 f.setAccessible(true);
+                if (FIELD_CACHE.size() < 256) {
+                    FIELD_CACHE.put(cacheKey, f);
+                }
                 return f.get(target);
             } catch (NoSuchFieldException ignored) {
                 cur = cur.getSuperclass();
             } catch (Throwable ignored) {
                 return null;
             }
+        }
+        if (FIELD_CACHE.size() < 256) {
+            FIELD_CACHE.put(cacheKey, MISSING_FIELD_SENTINEL);
         }
         return null;
     }
@@ -201,6 +223,38 @@ public final class HookCompat {
             for (Constructor<?> c : cls.getDeclaredConstructors()) {
                 c.setAccessible(true);
                 hookAfter(c, observer);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    public static void deoptimizeAllMethods(Class<?> cls, String methodName) {
+        XposedInterface b = sBridge;
+        if (b == null || cls == null || methodName == null) return;
+        Class<?> cur = cls;
+        while (cur != null && cur != Object.class) {
+            try {
+                for (Method m : cur.getDeclaredMethods()) {
+                    if (methodName.equals(m.getName()) && !Modifier.isAbstract(m.getModifiers())) {
+                        try {
+                            m.setAccessible(true);
+                            b.deoptimize(m);
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+            cur = cur.getSuperclass();
+        }
+    }
+
+    public static void hookAllConstructorsIntercept(Class<?> cls, XposedInterface.Hooker hooker) {
+        if (cls == null || hooker == null) return;
+        try {
+            for (Constructor<?> c : cls.getDeclaredConstructors()) {
+                c.setAccessible(true);
+                hookIntercept(c, hooker);
             }
         } catch (Throwable ignored) {
         }

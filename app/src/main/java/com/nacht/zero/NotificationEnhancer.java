@@ -8,7 +8,9 @@ import android.content.Context;
 import android.content.Intent;
 import android.graphics.drawable.Icon;
 import android.net.Uri;
+import android.os.Binder;
 import android.os.Build;
+import android.os.Process;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import android.os.Bundle;
@@ -428,7 +430,7 @@ public final class NotificationEnhancer {
         if (Build.VERSION.SDK_INT >= 31) {
             replyPiFlags |= PendingIntent.FLAG_MUTABLE;
         }
-        PendingIntent replyPi = PendingIntent.getBroadcast(creatorContext, stableSeed + 1, replyIntent, replyPiFlags);
+        PendingIntent replyPi = getBroadcastSafe(creatorContext, stableSeed + 1, replyIntent, replyPiFlags);
 
         RemoteInput remoteInput = new RemoteInput.Builder(ReplyProtocol.REMOTE_INPUT_KEY)
                 .setLabel(replyHintLabel)
@@ -453,7 +455,7 @@ public final class NotificationEnhancer {
         // 2. "标为已读" Action
         Intent readIntent = buildBaseActionIntent(staticReceiver, hostPkg, targetUserId, ReplyProtocol.OP_MARK_READ, hint, displayTarget, authToken, stableSeed);
         int readPiFlags = PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE;
-        PendingIntent readPi = PendingIntent.getBroadcast(creatorContext, stableSeed + 2, readIntent, readPiFlags);
+        PendingIntent readPi = getBroadcastSafe(creatorContext, stableSeed + 2, readIntent, readPiFlags);
 
         Icon readIcon = Icon.createWithResource("android", android.R.drawable.ic_menu_view);
         Notification.Action.Builder readBuilder = new Notification.Action.Builder(readIcon, "标为已读", readPi);
@@ -509,6 +511,18 @@ public final class NotificationEnhancer {
         notification.extras.putBoolean(ReplyProtocol.EXTRA_SYS_UPGRADED_V4, true);
         notification.extras.putBoolean(ReplyProtocol.EXTRA_SYS_UPGRADED_V6, true);
         return true;
+    }
+
+    private static PendingIntent getBroadcastSafe(Context ctx, int reqCode, Intent intent, int flags) {
+        if (Process.myUid() == Process.SYSTEM_UID) {
+            final long ident = Binder.clearCallingIdentity();
+            try {
+                return PendingIntent.getBroadcast(ctx, reqCode, intent, flags);
+            } finally {
+                Binder.restoreCallingIdentity(ident);
+            }
+        }
+        return PendingIntent.getBroadcast(ctx, reqCode, intent, flags);
     }
 
     private static Intent buildBaseActionIntent(ComponentName staticReceiver,

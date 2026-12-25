@@ -1,6 +1,9 @@
 package com.nacht.zero;
 
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
 import android.content.Context;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.widget.Toast;
@@ -63,8 +66,19 @@ public final class ModuleStatus {
             return scope.contains(ReplyProtocol.PKG_QQ) || scope.contains(ReplyProtocol.PKG_TIM);
         }
 
+        public boolean hasOnlyAndroidWithoutSystem() {
+            boolean hasTrueSys = scope.contains("system") || scope.contains("system_server");
+            return !hasTrueSys && scope.contains("android");
+        }
+
         public boolean hasSystemFrameworkScope() {
-            return scope.contains("system") || scope.contains("android");
+            if (scope.contains("system") || scope.contains("system_server")) {
+                return true;
+            }
+            if (frameworkName != null && frameworkName.toLowerCase().contains("vector")) {
+                return false;
+            }
+            return scope.contains("android");
         }
     }
 
@@ -100,6 +114,23 @@ public final class ModuleStatus {
             });
         } catch (Throwable ignored) {
         }
+    }
+
+    public static String queryLiveSystemServerHeartbeat(Context ctx) {
+        if (ctx == null || Build.VERSION.SDK_INT < 26) return null;
+        try {
+            NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm == null) return null;
+            NotificationChannel ch = nm.getNotificationChannel("__nachtzero_sys_ping__");
+            if (ch != null && ch.getName() != null) {
+                String val = ch.getName().toString();
+                if (val.startsWith("OK|")) {
+                    return val.substring(3);
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
     }
 
     public static Snapshot getLatestSnapshot() {
@@ -155,12 +186,18 @@ public final class ModuleStatus {
                 postUiToast(uiCtx, "当前 QQ 与系统框架作用域已全部就绪");
                 return;
             }
+            final boolean requestedSys = toRequest.contains("system");
+            final boolean sysAlreadyLive = queryLiveSystemServerHeartbeat(uiCtx) != null;
             postUiToast(uiCtx, "已向 LSPosed 发起作用域申请，请在弹窗中确认");
             svc.requestScope(toRequest, new XposedService.OnScopeEventListener() {
                 @Override
                 public void onScopeRequestApproved(List<String> approved) {
                     rebuildAndBroadcastSnapshot();
-                    postUiToast(uiCtx, "✓ 作用域授权已生效，建议点击「快捷重启」重载宿主");
+                    if (requestedSys && !sysAlreadyLive) {
+                        postUiToast(uiCtx, "✓ 作用域授权已生效，首次勾选系统框架请重启手机或软重启用户空间");
+                    } else {
+                        postUiToast(uiCtx, "✓ 作用域授权已生效，建议点击「快捷重启」重载宿主");
+                    }
                 }
 
                 @Override

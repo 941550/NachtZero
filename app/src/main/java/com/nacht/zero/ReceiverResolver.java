@@ -67,16 +67,34 @@ public final class ReceiverResolver {
         List<ActivityInfo> matches = new ArrayList<>();
         try {
             PackageManager pm = context.getPackageManager();
-            PackageInfo pkgInfo;
-            if (Build.VERSION.SDK_INT >= 33) {
-                pkgInfo = pm.getPackageInfo(
-                        targetPkg,
-                        PackageManager.PackageInfoFlags.of(PackageManager.GET_RECEIVERS)
-                );
-            } else {
-                @SuppressWarnings("deprecation")
-                PackageInfo legacy = pm.getPackageInfo(targetPkg, PackageManager.GET_RECEIVERS);
-                pkgInfo = legacy;
+            int rxFlags = PackageManager.GET_RECEIVERS
+                    | PackageManager.MATCH_DIRECT_BOOT_AWARE
+                    | PackageManager.MATCH_DIRECT_BOOT_UNAWARE;
+            PackageInfo pkgInfo = null;
+            try {
+                if (Build.VERSION.SDK_INT >= 33) {
+                    pkgInfo = pm.getPackageInfo(
+                            targetPkg,
+                            PackageManager.PackageInfoFlags.of(rxFlags)
+                    );
+                } else {
+                    @SuppressWarnings("deprecation")
+                    PackageInfo legacy = pm.getPackageInfo(targetPkg, rxFlags);
+                    pkgInfo = legacy;
+                }
+            } catch (Throwable ignored) {
+            }
+            if (pkgInfo == null || pkgInfo.receivers == null) {
+                if (Build.VERSION.SDK_INT >= 33) {
+                    pkgInfo = pm.getPackageInfo(
+                            targetPkg,
+                            PackageManager.PackageInfoFlags.of(PackageManager.GET_RECEIVERS)
+                    );
+                } else {
+                    @SuppressWarnings("deprecation")
+                    PackageInfo legacy = pm.getPackageInfo(targetPkg, PackageManager.GET_RECEIVERS);
+                    pkgInfo = legacy;
+                }
             }
             if (pkgInfo == null || pkgInfo.receivers == null) {
                 return matches;

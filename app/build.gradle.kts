@@ -10,8 +10,8 @@ android {
         applicationId = "com.nacht.zero"
         minSdk = 29
         targetSdk = 35
-        versionCode = 34
-        versionName = "1.4.4"
+        versionCode = 36
+        versionName = "1.4.6"
     }
 
     buildTypes {

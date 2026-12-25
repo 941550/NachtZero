@@ -1,7 +1,9 @@
 package com.nacht.zero;
 
 import android.content.Context;
+import android.content.Intent;
 import android.os.Bundle;
+import android.os.Looper;
 import android.text.TextUtils;
 import io.github.libxposed.api.XposedInterface;
 
@@ -20,6 +22,7 @@ import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -92,12 +95,19 @@ public final class NtKernelBridge {
     private static volatile Object sCachedRecentService;
     private static volatile Object sCachedBuddyService;
     private static volatile Object sCachedGroupService;
+    private static volatile Class<?> sCachedContactClass;
+    private static volatile Method sCachedIsMsfConnectMethod;
+    private static volatile boolean sIsMsfConnectResolved;
+    private static volatile Method sCachedCreateTextElemMethod;
+    private static final ConcurrentHashMap<String, Object> ZERO_ARG_METHOD_CACHE = new ConcurrentHashMap<>(128);
+    private static final Object MISSING_METHOD_SENTINEL = new Object();
 
     private static final AtomicBoolean HOOKED_WRAPPER_CPP = new AtomicBoolean(false);
     private static final AtomicBoolean HOOKED_MSG_CPP = new AtomicBoolean(false);
     private static final AtomicBoolean HOOKED_RECENT_CPP = new AtomicBoolean(false);
     private static final AtomicBoolean ACTIVE_LISTENER_REGISTERED = new AtomicBoolean(false);
     private static final AtomicBoolean PREWARMED_ONCE = new AtomicBoolean(false);
+    private static final AtomicBoolean COLD_KICKSTART_TRIGGERED = new AtomicBoolean(false);
     private static final Object ACCOUNT_SWITCH_LOCK = new Object();
     private static volatile String sBoundAccountKey = "";
 
@@ -442,11 +452,160 @@ public final class NtKernelBridge {
         }
     }
 
+    public static void kickstartMsfServiceQuietly(Context ctx, String fallbackPkg) {
+        Context targetCtx = ctx != null ? ctx : sHostContext;
+        if (targetCtx == null) return;
+        try {
+            String pkg = !TextUtils.isEmpty(targetCtx.getPackageName())
+                    ? targetCtx.getPackageName()
+                    : (TextUtils.isEmpty(fallbackPkg) ? ReplyProtocol.PKG_QQ : fallbackPkg);
+            Intent msfIntent = new Intent();
+            msfIntent.setClassName(pkg, "com.tencent.mobileqq.msf.service.MsfService");
+            targetCtx.startService(msfIntent);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static Object getMobileQqSingleton(ClassLoader cl) {
+        if (cl == null) return null;
+        try {
+            Class<?> mqqCls = cl.loadClass("mqq.app.MobileQQ");
+            Field f = mqqCls.getDeclaredField("sMobileQQ");
+            f.setAccessible(true);
+            return f.get(null);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static boolean runNtStartupTaskIfPresent(ClassLoader loader, String taskClassName, Context ctx) {
+        try {
+            Class<?> taskCls = HookCompat.findClassIfExists(taskClassName, loader);
+            if (taskCls == null) return false;
+            Object task = instantiateWithDefaults(taskCls);
+            if (task == null) return false;
+            Class<?> cur = taskCls;
+            while (cur != null && cur != Object.class) {
+                for (Method m : cur.getDeclaredMethods()) {
+                    if ("run".equals(m.getName()) && m.getParameterCount() == 1
+                            && m.getParameterTypes()[0].isAssignableFrom(Context.class)) {
+                        m.setAccessible(true);
+                        m.invoke(task, ctx);
+                        return true;
+                    }
+                }
+                cur = cur.getSuperclass();
+            }
+        } catch (Throwable t) {
+            HookCompat.log(TAG + "runNtStartupTask(" + taskClassName + ") note: " + t.getClass().getSimpleName());
+        }
+        return false;
+    }
+
+    private static void invokeMobileQqDoInitDirect(Object mqq) {
+        if (mqq == null) return;
+        Class<?> cur = mqq.getClass();
+        while (cur != null && cur != Object.class) {
+            try {
+                Method m = cur.getDeclaredMethod("doInit", boolean.class);
+                m.setAccessible(true);
+                m.invoke(mqq, Boolean.FALSE);
+                return;
+            } catch (NoSuchMethodException ignored) {
+                cur = cur.getSuperclass();
+            } catch (Throwable t) {
+                HookCompat.log(TAG + "MobileQQ.doInit(false) note: " + t.getClass().getSimpleName());
+                return;
+            }
+        }
+    }
+
+    private static void triggerColdRuntimeKickstartAsync(final ClassLoader loader) {
+        kickstartMsfServiceQuietly(sHostContext, ReplyProtocol.PKG_QQ);
+        if (!COLD_KICKSTART_TRIGGERED.compareAndSet(false, true)) {
+            return;
+        }
+        Thread kickThread = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    if (Looper.myLooper() == null) {
+                        Looper.prepare();
+                    }
+                } catch (Throwable ignored) {
+                }
+                try {
+                    Object mqq = getMobileQqSingleton(loader);
+                    if (mqq instanceof Context && sHostContext == null) {
+                        sHostContext = (Context) mqq;
+                    }
+                    Context ctx = sHostContext != null ? sHostContext : (mqq instanceof Context ? (Context) mqq : null);
+                    kickstartMsfServiceQuietly(ctx, ReplyProtocol.PKG_QQ);
+
+                    if (mqq != null && invokeZeroArg(mqq, "peekAppRuntime") != null) {
+                        return;
+                    }
+                    HookCompat.log(TAG + "Cold background broadcast wakeup -> starting KernelInitTask + NewRuntimeTask");
+
+                    // Step 1: Initialize NT SDK C++ EngineDelegate & register UidServiceImpl account callback BEFORE doInit!
+                    boolean kernelTaskRan = runNtStartupTaskIfPresent(
+                            loader, "com.tencent.mobileqq.startup.task.KernelInitTask", ctx
+                    );
+                    if (!kernelTaskRan) {
+                        runNtStartupTaskIfPresent(loader, "com.tencent.qqnt.startup.task.KernelInitTask", ctx);
+                    }
+                    obtainQRouteApi(loader, "com.tencent.qqnt.kernel.api.IKernelSetter");
+                    Object uidSvc = obtainQRouteApi(loader, "com.tencent.mobileqq.login.api.IUidService");
+                    if (uidSvc != null && !kernelTaskRan) {
+                        invokeZeroArg(uidSvc, "initUid");
+                    }
+
+                    // Step 2: Run NewRuntimeTask / MobileQQ.doInit(false) so AppRuntime + MsfService + NTStartupSessionWrapper boot
+                    if (mqq == null) {
+                        mqq = getMobileQqSingleton(loader);
+                    }
+                    if (mqq != null && invokeZeroArg(mqq, "peekAppRuntime") == null) {
+                        boolean runtimeTaskRan = runNtStartupTaskIfPresent(
+                                loader, "com.tencent.mobileqq.startup.task.NewRuntimeTask", ctx
+                        );
+                        if (!runtimeTaskRan || invokeZeroArg(mqq, "peekAppRuntime") == null) {
+                            invokeMobileQqDoInitDirect(mqq);
+                        }
+                    }
+
+                    // Step 3: Non-blocking fallback waitAppRuntime on this helper thread if peekAppRuntime is still null
+                    if (mqq != null && invokeZeroArg(mqq, "peekAppRuntime") == null) {
+                        for (Method m : mqq.getClass().getMethods()) {
+                            if ("waitAppRuntime".equals(m.getName())) {
+                                if (m.getParameterCount() == 0) {
+                                    m.invoke(mqq);
+                                    break;
+                                } else if (m.getParameterCount() == 1) {
+                                    m.invoke(mqq, new Object[]{null});
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                } catch (Throwable t) {
+                    HookCompat.log(TAG + "ColdKickstart finished with note: " + t.getClass().getSimpleName());
+                } finally {
+                    Object mqqCheck = getMobileQqSingleton(loader);
+                    if (mqqCheck == null || invokeZeroArg(mqqCheck, "peekAppRuntime") == null) {
+                        COLD_KICKSTART_TRIGGERED.set(false);
+                    }
+                }
+            }
+        }, "NachtZero-ColdKickstart");
+        kickThread.setDaemon(true);
+        kickThread.start();
+    }
+
     public static boolean awaitKernelReady(ClassLoader cl, long timeoutMs) {
         ClassLoader loader = cl != null ? cl : sHostClassLoader;
         if (loader == null) return false;
 
-        long deadline = System.currentTimeMillis() + Math.max(1500L, timeoutMs);
+        long deadline = System.currentTimeMillis() + Math.max(2500L, timeoutMs);
         boolean triggeredStartup = false;
 
         while (System.currentTimeMillis() < deadline) {
@@ -463,11 +622,10 @@ public final class NtKernelBridge {
                     }
                     if (msgSvc != null) {
                         triggerMsgSyncQuietly(msgSvc);
-                        // Wait briefly for RecentContactService too if plenty of cold-wake budget remains
                         if (recentSvc != null || (deadline - now) < 950L) {
                             return true;
                         }
-                    } else if ((deadline - now) < 450L) {
+                    } else if ((deadline - now) < 350L) {
                         Object qrouteMsgSvc = obtainQRouteApi(loader, "com.tencent.qqnt.msg.api.IMsgService");
                         if (qrouteMsgSvc != null) {
                             return true;
@@ -477,15 +635,13 @@ public final class NtKernelBridge {
             } catch (Throwable ignored) {
             }
             try {
-                Thread.sleep(110L);
+                Thread.sleep(100L);
             } catch (InterruptedException ie) {
                 Thread.currentThread().interrupt();
                 return false;
             }
         }
-        return sCachedNativeMsgService != null
-                || sCachedWrapperMsgService != null
-                || obtainQRouteApi(loader, "com.tencent.qqnt.msg.api.IMsgService") != null;
+        return sCachedNativeMsgService != null || sCachedWrapperMsgService != null;
     }
 
     private static Object obtainQRouteApi(ClassLoader cl, String apiInterfaceName) {
@@ -575,25 +731,15 @@ public final class NtKernelBridge {
 
     private static Object obtainAppRuntime(ClassLoader cl, boolean allowColdInit) {
         try {
-            Class<?> mqqCls = cl.loadClass("mqq.app.MobileQQ");
-            Field f = mqqCls.getDeclaredField("sMobileQQ");
-            f.setAccessible(true);
-            Object mqq = f.get(null);
+            Object mqq = getMobileQqSingleton(cl);
             if (mqq == null) return null;
-
+            if (mqq instanceof Context && sHostContext == null) {
+                sHostContext = (Context) mqq;
+            }
             Object runtime = invokeZeroArg(mqq, "peekAppRuntime");
             if (runtime == null && allowColdInit) {
-                for (Method m : mqq.getClass().getMethods()) {
-                    if ("waitAppRuntime".equals(m.getName())) {
-                        if (m.getParameterCount() == 0) {
-                            runtime = m.invoke(mqq);
-                            break;
-                        } else if (m.getParameterCount() == 1) {
-                            runtime = m.invoke(mqq, new Object[]{null});
-                            break;
-                        }
-                    }
-                }
+                // Never block REPLY_WORKER in waitAppRuntime() when hasNotify==false; kickstart asynchronously!
+                triggerColdRuntimeKickstartAsync(cl);
             }
             return runtime;
         } catch (Throwable ignored) {
@@ -963,18 +1109,28 @@ public final class NtKernelBridge {
         AtomicInteger rcCount = new AtomicInteger(-1);
         AtomicBoolean rcAmbiguous = new AtomicBoolean(false);
         if (TextUtils.isEmpty(peerUid) || chatType == ReplyProtocol.NT_CHAT_UNKNOWN) {
-            PeerCache.CachedPeer queried = queryRecentContactsForMatch(
-                    hostCtx, loader, peerUin, hint.title, chatType, rcCount, rcAmbiguous
-            );
-            if (queried == null && !rcAmbiguous.get() && rcCount.get() <= 0) {
-                try {
-                    Thread.sleep(320L);
-                } catch (InterruptedException ie) {
-                    Thread.currentThread().interrupt();
-                }
+            PeerCache.CachedPeer queried = null;
+            int nonEmptyMisses = 0;
+            for (int attempt = 0; attempt < 14; attempt++) {
+                rcAmbiguous.set(false);
                 queried = queryRecentContactsForMatch(
                         hostCtx, loader, peerUin, hint.title, chatType, rcCount, rcAmbiguous
                 );
+                if (queried != null || rcAmbiguous.get()) {
+                    break;
+                }
+                if (rcCount.get() > 0) {
+                    nonEmptyMisses++;
+                    if (nonEmptyMisses >= 2) {
+                        break;
+                    }
+                }
+                try {
+                    Thread.sleep(230L);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
             }
             if (rcAmbiguous.get()) {
                 sawAmbiguousTitle = true;
@@ -1473,11 +1629,75 @@ public final class NtKernelBridge {
     }
 
     private static Object constructContact(ClassLoader cl, int chatType, String peerUid, String guildId) {
-        Class<?> contactCls = loadNtClass(cl, "Contact");
-        if (contactCls == null) {
-            contactCls = discoverContactClassFromServices(cl);
+        Class<?> contactCls = sCachedContactClass;
+        if (contactCls == null || (cl != null && contactCls.getClassLoader() != cl)) {
+            contactCls = loadNtClass(cl, "Contact");
+            if (contactCls == null) {
+                contactCls = discoverContactClassFromServices(cl);
+            }
+            if (contactCls != null) {
+                sCachedContactClass = contactCls;
+            }
         }
         return buildContactForClass(contactCls, chatType, peerUid, guildId);
+    }
+
+    private static Boolean queryIsMsfConnected(Object appRuntime) {
+        if (appRuntime == null) return null;
+        try {
+            Method m = sCachedIsMsfConnectMethod;
+            if (m == null && !sIsMsfConnectResolved) {
+                sIsMsfConnectResolved = true;
+                try {
+                    m = appRuntime.getClass().getMethod("isMSFConnect");
+                    sCachedIsMsfConnectMethod = m;
+                } catch (NoSuchMethodException ignored) {
+                }
+            } else if (m != null && !m.getDeclaringClass().isInstance(appRuntime)) {
+                m = appRuntime.getClass().getMethod("isMSFConnect");
+                sCachedIsMsfConnectMethod = m;
+            }
+            if (m != null) {
+                Object res = m.invoke(appRuntime);
+                if (res instanceof Boolean) {
+                    return (Boolean) res;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    private static void awaitMsfTransportReady(ClassLoader cl, long maxWaitMs) {
+        Object appRuntime = obtainAppRuntime(cl, false);
+        if (appRuntime == null) return;
+        Boolean initial = queryIsMsfConnected(appRuntime);
+        if (initial == null || initial.booleanValue()) {
+            return;
+        }
+        kickstartMsfServiceQuietly(sHostContext, ReplyProtocol.PKG_QQ);
+        HookCompat.log(TAG + "Waiting for cold :MSF transport connection before sendTextReply...");
+        long deadline = System.currentTimeMillis() + maxWaitMs;
+        while (System.currentTimeMillis() < deadline) {
+            try {
+                Thread.sleep(110L);
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+            Object rt = obtainAppRuntime(cl, false);
+            Boolean connected = queryIsMsfConnected(rt != null ? rt : appRuntime);
+            if (connected != null && connected.booleanValue()) {
+                HookCompat.log(TAG + ":MSF connected -> settling 150ms for RegisterProxy sync");
+                try {
+                    Thread.sleep(150L);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                }
+                return;
+            }
+        }
+        HookCompat.log(TAG + ":MSF wait reached " + maxWaitMs + "ms budget, proceeding to NTQQ outbox send");
     }
 
     public static SendResult sendTextReply(ClassLoader cl, Object contact, String replyText) {
@@ -1496,12 +1716,36 @@ public final class NtKernelBridge {
             return new SendResult(false, "buildTextElements", "MsgElement为空");
         }
 
-        String lastDetail = "未找到可用MsgService";
         int chatType = readInt(contact, "chatType", "getChatType", ReplyProtocol.NT_CHAT_C2C);
         String verifyUid = readString(contact, "peerUid", "getPeerUid");
         if (!ReplyProtocol.isCompatibleChatTypeAndUid(chatType, verifyUid)) {
             return new SendResult(false, "firewall", ReplyProtocol.ERR_TYPE_UID_MISMATCH);
         }
+
+        // Ensure :MSF transport is bound & online on cold NPatch boot (~3.4s when :MSF was dead, 0ms when warm)
+        awaitMsfTransportReady(loader, 5_600L);
+
+        SendResult firstTry = sendTextReplyOnce(loader, contact, elements, chatType);
+        if (firstTry.success || firstTry.inFlightEnqueued) {
+            return firstTry;
+        }
+
+        // Only if synchronously rejected with explicit error code (NOT enqueued in-flight), settle 650ms and retry once
+        HookCompat.log(TAG + "First cold sendMsg attempt synchronously rejected (" + firstTry.detail + "), retrying once after 650ms");
+        try {
+            Thread.sleep(650L);
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
+            return firstTry;
+        }
+        return sendTextReplyOnce(loader, contact, elements, chatType);
+    }
+
+    private static SendResult sendTextReplyOnce(ClassLoader loader,
+                                                Object contact,
+                                                ArrayList<Object> elements,
+                                                int chatType) {
+        String lastDetail = "未找到可用MsgService";
 
         // Path 1: Official QRoute IMsgService (handles msgId allocation + DB + outbox atomically).
         // CRITICAL ZERO-DUPLICATE RULE: If r1.success OR r1.inFlightEnqueued (weak-network TCP ACK
@@ -1558,6 +1802,15 @@ public final class NtKernelBridge {
         try {
             Object utilApi = obtainQRouteApi(cl, "com.tencent.qqnt.msg.api.IMsgUtilApi");
             if (utilApi != null) {
+                Method cachedElemM = sCachedCreateTextElemMethod;
+                if (cachedElemM != null && cachedElemM.getDeclaringClass().isInstance(utilApi)) {
+                    Object elem = cachedElemM.invoke(utilApi, text);
+                    if (elem != null) {
+                        ArrayList<Object> list = new ArrayList<>(1);
+                        list.add(elem);
+                        return list;
+                    }
+                }
                 Method namedMatch = null;
                 Method sigFallback = null;
                 for (Method m : utilApi.getClass().getMethods()) {
@@ -1578,6 +1831,7 @@ public final class NtKernelBridge {
                 }
                 Method chosen = namedMatch != null ? namedMatch : sigFallback;
                 if (chosen != null) {
+                    sCachedCreateTextElemMethod = chosen;
                     Object elem = chosen.invoke(utilApi, text);
                     if (elem != null) {
                         ArrayList<Object> list = new ArrayList<>(1);
@@ -1972,17 +2226,9 @@ public final class NtKernelBridge {
     private static Object readObject(Object target, String fieldName, String getterName) {
         if (target == null) return null;
         if (!TextUtils.isEmpty(fieldName)) {
-            Class<?> cur = target.getClass();
-            while (cur != null && cur != Object.class) {
-                try {
-                    Field f = cur.getDeclaredField(fieldName);
-                    f.setAccessible(true);
-                    return f.get(target);
-                } catch (NoSuchFieldException ignored) {
-                    cur = cur.getSuperclass();
-                } catch (Throwable ignored) {
-                    break;
-                }
+            Object fieldVal = HookCompat.getObjectField(target, fieldName);
+            if (fieldVal != null) {
+                return fieldVal;
             }
         }
         if (!TextUtils.isEmpty(getterName)) {
@@ -2007,10 +2253,31 @@ public final class NtKernelBridge {
     }
 
     private static Object invokeZeroArg(Object target, String methodName) {
-        if (target == null) return null;
+        if (target == null || TextUtils.isEmpty(methodName)) return null;
+        Class<?> cls = target.getClass();
+        String key = cls.getName() + "#" + methodName;
+        Object cached = ZERO_ARG_METHOD_CACHE.get(key);
+        if (cached == MISSING_METHOD_SENTINEL) {
+            return null;
+        }
+        if (cached instanceof Method) {
+            try {
+                return ((Method) cached).invoke(target);
+            } catch (Throwable ignored) {
+                return null;
+            }
+        }
         try {
-            Method m = target.getClass().getMethod(methodName);
+            Method m = cls.getMethod(methodName);
+            if (ZERO_ARG_METHOD_CACHE.size() < 256) {
+                ZERO_ARG_METHOD_CACHE.put(key, m);
+            }
             return m.invoke(target);
+        } catch (NoSuchMethodException ignored) {
+            if (ZERO_ARG_METHOD_CACHE.size() < 256) {
+                ZERO_ARG_METHOD_CACHE.put(key, MISSING_METHOD_SENTINEL);
+            }
+            return null;
         } catch (Throwable ignored) {
             return null;
         }

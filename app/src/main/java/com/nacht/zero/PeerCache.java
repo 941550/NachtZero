@@ -32,7 +32,7 @@ import java.util.regex.Pattern;
 public final class PeerCache {
     private PeerCache() {}
 
-    private static final int MAX_MEM_ENTRIES = 400;
+    private static final int MAX_MEM_ENTRIES = 200;
     private static final Pattern TRAILING_COUNT_PATTERN =
             Pattern.compile("\\s*[\\(（\\[](?:共)?\\d+\\+?\\s*(?:条新消息|条未读消息|条未读|条消息|新消息|未读|条)[\\)）\\]]\\s*$");
     private static final Pattern LEADING_STATUS_TAG_PATTERN =
@@ -78,26 +78,26 @@ public final class PeerCache {
 
     private static final Object PENDING_INTENT_LOCK = new Object();
     private static final LinkedHashMap<PendingIntent, Intent> PENDING_INTENTS =
-            new LinkedHashMap<PendingIntent, Intent>(200, 0.75f, true) {
+            new LinkedHashMap<PendingIntent, Intent>(64, 0.75f, true) {
                 @Override
                 protected boolean removeEldestEntry(Map.Entry<PendingIntent, Intent> eldest) {
-                    return size() > 240;
+                    return size() > 96;
                 }
             };
 
     private static final LinkedHashMap<String, Intent> DIRECT_CHAT_INTENTS_BY_UID =
-            new LinkedHashMap<String, Intent>(160, 0.75f, true) {
+            new LinkedHashMap<String, Intent>(64, 0.75f, true) {
                 @Override
                 protected boolean removeEldestEntry(Map.Entry<String, Intent> eldest) {
-                    return size() > 200;
+                    return size() > 96;
                 }
             };
 
     private static final LinkedHashMap<String, Intent> DIRECT_CHAT_INTENTS_BY_TITLE =
-            new LinkedHashMap<String, Intent>(160, 0.75f, true) {
+            new LinkedHashMap<String, Intent>(64, 0.75f, true) {
                 @Override
                 protected boolean removeEldestEntry(Map.Entry<String, Intent> eldest) {
-                    return size() > 200;
+                    return size() > 96;
                 }
             };
     private static final Map<String, String> DIRECT_CHAT_TITLE_OWNER = new HashMap<>();
@@ -106,7 +106,7 @@ public final class PeerCache {
     private static int sPersistedWriteOps = 0;
 
     private static final LinkedHashMap<String, String> UIN_TO_UID =
-            new LinkedHashMap<String, String>(180, 0.75f, true) {
+            new LinkedHashMap<String, String>(96, 0.75f, true) {
                 @Override
                 protected boolean removeEldestEntry(Map.Entry<String, String> eldest) {
                     return size() > MAX_MEM_ENTRIES;
@@ -114,7 +114,7 @@ public final class PeerCache {
             };
 
     private static final LinkedHashMap<String, String> UID_TO_PRIMARY_TITLE =
-            new LinkedHashMap<String, String>(180, 0.75f, true) {
+            new LinkedHashMap<String, String>(96, 0.75f, true) {
                 @Override
                 protected boolean removeEldestEntry(Map.Entry<String, String> eldest) {
                     return size() > MAX_MEM_ENTRIES;
@@ -122,7 +122,7 @@ public final class PeerCache {
             };
 
     private static final LinkedHashMap<String, LinkedHashMap<String, CachedPeer>> TITLE_TO_PEERS =
-            new LinkedHashMap<String, LinkedHashMap<String, CachedPeer>>(180, 0.75f, true) {
+            new LinkedHashMap<String, LinkedHashMap<String, CachedPeer>>(96, 0.75f, true) {
                 @Override
                 protected boolean removeEldestEntry(Map.Entry<String, LinkedHashMap<String, CachedPeer>> eldest) {
                     return size() > MAX_MEM_ENTRIES;
@@ -799,6 +799,11 @@ public final class PeerCache {
                     if (child == null) continue;
 
                     if (child instanceof String) {
+                        if (key.startsWith("android.text") || key.startsWith("android.title")
+                                || key.startsWith("android.bigText") || key.startsWith("android.subText")
+                                || key.startsWith("android.messages")) {
+                            continue;
+                        }
                         String str = ((String) child).trim();
                         String lowerKey = key.toLowerCase();
                         boolean peerNamedKey = lowerKey.contains("peer") || lowerKey.contains("target") || lowerKey.contains("friend");
@@ -808,6 +813,18 @@ public final class PeerCache {
                             hint.directVerified = true;
                             if (hint.chatType == ReplyProtocol.NT_CHAT_UNKNOWN) {
                                 hint.chatType = ReplyProtocol.NT_CHAT_C2C;
+                            }
+                        } else if (str.length() < 4096 && (str.startsWith("intent:")
+                                || str.startsWith("mqqapi://")
+                                || str.contains("#Intent;"))) {
+                            try {
+                                int parseFlag = (str.startsWith("intent:") || str.contains("#Intent;"))
+                                        ? Intent.URI_INTENT_SCHEME : 0;
+                                Intent parsedUriIntent = Intent.parseUri(str, parseFlag);
+                                if (parsedUriIntent != null) {
+                                    populateHintFromIntentRecursive(parsedUriIntent, hint, depth + 1, visited);
+                                }
+                            } catch (Throwable ignored) {
                             }
                         }
                     } else if (child instanceof Bundle) {

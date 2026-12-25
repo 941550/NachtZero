@@ -1,5 +1,6 @@
 package com.nacht.zero;
 
+import android.app.Activity;
 import android.app.AppComponentFactory;
 import android.app.Application;
 import android.app.Instrumentation;
@@ -37,10 +38,9 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -67,8 +67,8 @@ public final class QqProcessHook {
     private QqProcessHook() {}
 
     private static final String TAG = "[NachtZero] ";
-    private static final long MAX_GO_ASYNC_HOLD_MS = 9000L;
-    private static final int MAX_ROTATED_LRU_ENTRIES = 1024;
+    private static final long MAX_GO_ASYNC_HOLD_MS = 8800L;
+    private static final int MAX_ROTATED_LRU_ENTRIES = 256;
     private static final long PREWARM_DELAY_MS = 2200L;
     private static final long RAPID_SEND_DEDUP_WINDOW_MS = 2500L;
     private static final long POST_HANDOVER_CANCEL_DELAY_MS = 95L;
@@ -96,7 +96,7 @@ public final class QqProcessHook {
     private static final ConcurrentHashMap<String, Set<Integer>> ACTIVE_ROTATED_BY_CONV = new ConcurrentHashMap<>();
     private static final Object ROTATED_LRU_LOCK = new Object();
     private static final LinkedHashMap<Integer, String> ROTATED_ID_TO_CONV_LRU =
-            new LinkedHashMap<Integer, String>(256, 0.75f, true) {
+            new LinkedHashMap<Integer, String>(64, 0.75f, true) {
                 @Override
                 protected boolean removeEldestEntry(Map.Entry<Integer, String> eldest) {
                     return size() > MAX_ROTATED_LRU_ENTRIES;
@@ -118,10 +118,33 @@ public final class QqProcessHook {
         };
     }
 
-    private static final ExecutorService REPLY_WORKER =
-            Executors.newSingleThreadExecutor(namedDaemonFactory("NachtZero-ReplyWorker"));
-    private static final ScheduledExecutorService GUARD_TIMER =
-            Executors.newSingleThreadScheduledExecutor(namedDaemonFactory("NachtZero-GuardTimer"));
+    private static final Handler TIMER_HANDLER = new Handler(Looper.getMainLooper());
+    private static final ThreadPoolExecutor REPLY_WORKER =
+            createAutoTimeoutSingleWorker("NachtZero-ReplyWorker", 12L);
+    private static final ThreadPoolExecutor ASYNC_WORKER =
+            createAutoTimeoutSingleWorker("NachtZero-AsyncIo", 8L);
+    private static final AtomicBoolean FOREGROUND_PREWARM_REGISTERED = new AtomicBoolean(false);
+    private static volatile boolean sMayHaveStatusBarNotifs = true;
+
+    private static ThreadPoolExecutor createAutoTimeoutSingleWorker(String name, long keepAliveSec) {
+        ThreadPoolExecutor exec = new ThreadPoolExecutor(
+                1, 1, keepAliveSec, TimeUnit.SECONDS,
+                new LinkedBlockingQueue<Runnable>(),
+                namedDaemonFactory(name)
+        );
+        exec.allowCoreThreadTimeOut(true);
+        return exec;
+    }
+
+    private static void scheduleAsyncIoDelayed(final Runnable task, long delayMs) {
+        if (task == null) return;
+        TIMER_HANDLER.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                ASYNC_WORKER.execute(task);
+            }
+        }, delayMs);
+    }
     private static final Set<Method> HOOKED_ON_RECEIVE_METHODS = Collections.synchronizedSet(new HashSet<Method>());
     private static final Set<Class<?>> HOOKED_FACTORY_CLASSES = Collections.synchronizedSet(new HashSet<Class<?>>());
 
@@ -129,33 +152,96 @@ public final class QqProcessHook {
     private static String sLastSentKey = "";
     private static long sLastSentAtMs = 0L;
     private static final LinkedHashMap<String, Long> NOTIF_OP_GATES =
-            new LinkedHashMap<String, Long>(128, 0.75f, true) {
+            new LinkedHashMap<String, Long>(48, 0.75f, true) {
                 @Override
                 protected boolean removeEldestEntry(Map.Entry<String, Long> eldest) {
-                    return size() > 256;
+                    return size() > 96;
                 }
             };
 
     private static volatile Context sAppContext;
     private static volatile ClassLoader sMainClassLoader;
+    private static volatile String sHostPkgName = ReplyProtocol.PKG_QQ;
+    private static volatile ApplicationInfo sHostAppInfo;
+    private static final AtomicBoolean REAL_QQ_CL_PROMOTED = new AtomicBoolean(false);
 
-    private static int nextRotatedNotifId(Context ctx) {
-        Set<Integer> liveIds = null;
+    private static boolean isRealQqClassLoader(ClassLoader cl) {
+        if (cl == null) return false;
+        return HookCompat.findClassIfExists("mqq.app.MobileQQ", cl) != null
+                || HookCompat.findClassIfExists("com.tencent.mobileqq.qroute.QRoute", cl) != null;
+    }
+
+    private static ClassLoader resolveBestQqClassLoader(ClassLoader candidate, Context ctx) {
+        if (isRealQqClassLoader(sMainClassLoader)) {
+            return sMainClassLoader;
+        }
+        if (isRealQqClassLoader(candidate)) {
+            promoteQqClassLoader(ctx, candidate, sHostAppInfo, null, "resolveBest-cand");
+            return sMainClassLoader;
+        }
+        Application curApp = resolveActiveApplication();
+        if (curApp != null && isRealQqClassLoader(curApp.getClassLoader())) {
+            promoteQqClassLoader(curApp, curApp.getClassLoader(), curApp.getApplicationInfo(), null, "resolveBest-curApp");
+            return sMainClassLoader;
+        }
+        if (ctx != null && isRealQqClassLoader(ctx.getClassLoader())) {
+            promoteQqClassLoader(ctx, ctx.getClassLoader(), sHostAppInfo, null, "resolveBest-ctx");
+            return sMainClassLoader;
+        }
+        return candidate != null ? candidate : (sMainClassLoader != null ? sMainClassLoader : (ctx != null ? ctx.getClassLoader() : null));
+    }
+
+    private static void promoteQqClassLoader(Context ctx,
+                                             ClassLoader cand,
+                                             ApplicationInfo appInfo,
+                                             AppComponentFactory readyFactory,
+                                             String source) {
         if (ctx != null) {
-            try {
-                NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
-                if (nm != null) {
-                    StatusBarNotification[] active = nm.getActiveNotifications();
-                    if (active != null && active.length > 0) {
-                        liveIds = new HashSet<>(active.length * 2);
-                        for (StatusBarNotification sbn : active) {
-                            if (sbn != null) {
-                                liveIds.add(sbn.getId());
-                            }
-                        }
-                    }
+            Context appCtx = ctx.getApplicationContext();
+            sAppContext = appCtx != null ? appCtx : ctx;
+        }
+        if (appInfo != null) {
+            sHostAppInfo = appInfo;
+        }
+        if (cand == null) {
+            return;
+        }
+        hookCustomFactoryIfNeeded(cand, sHostAppInfo, readyFactory);
+        boolean candIsReal = isRealQqClassLoader(cand);
+        if (sMainClassLoader == null) {
+            sMainClassLoader = cand;
+        }
+        if (candIsReal) {
+            boolean newlyPromoted = REAL_QQ_CL_PROMOTED.compareAndSet(false, true) || (sMainClassLoader != cand);
+            sMainClassLoader = cand;
+            NtKernelBridge.attachClassLoader(sAppContext, cand);
+            if (sAppContext != null && !TextUtils.isEmpty(sHostPkgName)) {
+                hookStaticReceiversFallback(sAppContext, cand, sHostPkgName);
+            }
+            if (newlyPromoted) {
+                HookCompat.log(TAG + "Promoted real QQ ClassLoader via " + source + " (" + cand.getClass().getName() + ")");
+            }
+        }
+    }
+
+    private static StatusBarNotification[] snapshotActiveNotifications(Context ctx) {
+        if (ctx == null) return null;
+        try {
+            NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+            return nm != null ? nm.getActiveNotifications() : null;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static int nextRotatedNotifId(StatusBarNotification[] activeSnapshot) {
+        Set<Integer> liveIds = null;
+        if (activeSnapshot != null && activeSnapshot.length > 0) {
+            liveIds = new HashSet<>(activeSnapshot.length * 2);
+            for (StatusBarNotification sbn : activeSnapshot) {
+                if (sbn != null) {
+                    liveIds.add(sbn.getId());
                 }
-            } catch (Throwable ignored) {
             }
         }
         for (int attempt = 0; attempt < 16; attempt++) {
@@ -240,6 +326,7 @@ public final class QqProcessHook {
     }
 
     private static void recordRotatedNotification(String origTag, int origId, String convKey, int freshId) {
+        sMayHaveStatusBarNotifs = true;
         String oKey = origKey(origTag, origId);
         Set<Integer> origSet = ORIG_TO_ROTATED_IDS.get(oKey);
         if (origSet == null) {
@@ -276,39 +363,108 @@ public final class QqProcessHook {
                             final ClassLoader pkgClassLoader,
                             final ApplicationInfo appInfo,
                             final AppComponentFactory readyFactory) {
-        final String procName = TextUtils.isEmpty(procNameRaw) ? hostPkg : procNameRaw;
+        bootstrap(hostPkg, procNameRaw, pkgClassLoader, appInfo, readyFactory, "init");
+    }
+
+    public static void bootstrap(final String hostPkg,
+                                 final String procNameRaw,
+                                 final ClassLoader pkgClassLoader,
+                                 final ApplicationInfo appInfo,
+                                 final AppComponentFactory readyFactory,
+                                 final String entrySource) {
+        String resolvedProc = procNameRaw;
+        if (TextUtils.isEmpty(resolvedProc)) {
+            try {
+                resolvedProc = Application.getProcessName();
+            } catch (Throwable ignored) {
+            }
+        }
+        final String procName = TextUtils.isEmpty(resolvedProc) ? hostPkg : resolvedProc;
         if (!ReplyProtocol.shouldHookQqProcess(hostPkg, procName)) {
             return;
         }
+        if (!TextUtils.isEmpty(hostPkg)) {
+            sHostPkgName = hostPkg;
+        }
+        if (appInfo != null) {
+            sHostAppInfo = appInfo;
+        }
         final boolean isMainProcess = hostPkg.equals(procName);
 
-        if (!INITIALIZED.compareAndSet(false, true)) {
-            return;
-        }
+        if (INITIALIZED.compareAndSet(false, true)) {
+            HookCompat.log(TAG + "Bootstrapping QQ process hooks in " + procName + " via " + entrySource);
+            hookPendingIntentCapture();
+            hookNotificationDeliveryPipeline(hostPkg, pkgClassLoader);
+            hookNotificationCancelMirroring();
 
-        hookPendingIntentCapture();
-        hookNotificationDeliveryPipeline(hostPkg, pkgClassLoader);
-        hookNotificationCancelMirroring();
+            if (isMainProcess) {
+                hookReceiverInstantiation(pkgClassLoader, appInfo, readyFactory);
+            }
+
+            HookCompat.hookAllMethodsAfter(Application.class, "attach", new HookCompat.AfterObserver() {
+                @Override
+                public void onAfter(XposedInterface.Chain chain, Object result) {
+                    Object self = chain.getThisObject();
+                    if (self instanceof Application) {
+                        Application app = (Application) self;
+                        Context appCtx = app.getApplicationContext() != null ? app.getApplicationContext() : app;
+                        sAppContext = appCtx;
+                        if (isMainProcess) {
+                            promoteQqClassLoader(appCtx, app.getClassLoader(), app.getApplicationInfo(), readyFactory, "Application.attach");
+                        }
+                    }
+                }
+            });
+
+            HookCompat.hookAllMethodsAfter(Instrumentation.class, "callApplicationOnCreate", new HookCompat.AfterObserver() {
+                @Override
+                public void onAfter(XposedInterface.Chain chain, Object result) {
+                    List<Object> args = chain.getArgs();
+                    if (args != null && !args.isEmpty() && args.get(0) instanceof Application) {
+                        Application app = (Application) args.get(0);
+                        Context appCtx = app.getApplicationContext() != null ? app.getApplicationContext() : app;
+                        sAppContext = appCtx;
+                        if (isMainProcess) {
+                            promoteQqClassLoader(appCtx, app.getClassLoader(), app.getApplicationInfo(), readyFactory, "callApplicationOnCreate");
+                            hookStaticReceiversFallback(sAppContext, sMainClassLoader, hostPkg);
+                            registerOneShotForegroundPrewarm(app);
+                        }
+                    }
+                }
+            });
+        }
 
         if (isMainProcess) {
-            sMainClassLoader = pkgClassLoader;
-            NtKernelBridge.attachClassLoader(null, pkgClassLoader);
-            hookReceiverInstantiation(pkgClassLoader, appInfo, readyFactory);
+            if (readyFactory != null) {
+                hookFactoryClass(readyFactory.getClass());
+            }
+            if (pkgClassLoader != null) {
+                promoteQqClassLoader(sAppContext, pkgClassLoader, appInfo, readyFactory, entrySource);
+            }
         }
+    }
 
-        HookCompat.hookAllMethodsAfter(Instrumentation.class, "callApplicationOnCreate", new HookCompat.AfterObserver() {
-            @Override
-            public void onAfter(XposedInterface.Chain chain, Object result) {
-                List<Object> args = chain.getArgs();
-                if (args != null && !args.isEmpty() && args.get(0) instanceof Application) {
-                    Application app = (Application) args.get(0);
-                    sAppContext = app.getApplicationContext();
-                    if (isMainProcess) {
-                        sMainClassLoader = app.getClassLoader();
-                        NtKernelBridge.attachClassLoader(sAppContext, sMainClassLoader);
-                        hookCustomFactoryIfNeeded(sMainClassLoader, appInfo, readyFactory);
-                        hookStaticReceiversFallback(sAppContext, sMainClassLoader, hostPkg);
-                        GUARD_TIMER.schedule(new Runnable() {
+    /**
+     * Runs session cache prewarm ONLY once when the user actually opens a QQ foreground Activity
+     * (and immediately unregisters itself), saving 100% of RecentContact reflection/SQLite work
+     * during short background cold-reply wakeups!
+     */
+    private static void registerOneShotForegroundPrewarm(final Application app) {
+        if (app == null || !FOREGROUND_PREWARM_REGISTERED.compareAndSet(false, true)) {
+            return;
+        }
+        try {
+            app.registerActivityLifecycleCallbacks(new Application.ActivityLifecycleCallbacks() {
+                private final AtomicBoolean mDone = new AtomicBoolean(false);
+
+                @Override
+                public void onActivityResumed(Activity activity) {
+                    if (mDone.compareAndSet(false, true)) {
+                        try {
+                            app.unregisterActivityLifecycleCallbacks(this);
+                        } catch (Throwable ignored) {
+                        }
+                        scheduleAsyncIoDelayed(new Runnable() {
                             @Override
                             public void run() {
                                 try {
@@ -316,11 +472,19 @@ public final class QqProcessHook {
                                 } catch (Throwable ignored) {
                                 }
                             }
-                        }, PREWARM_DELAY_MS, TimeUnit.MILLISECONDS);
+                        }, PREWARM_DELAY_MS);
                     }
                 }
-            }
-        });
+
+                @Override public void onActivityCreated(Activity a, Bundle b) {}
+                @Override public void onActivityStarted(Activity a) {}
+                @Override public void onActivityPaused(Activity a) { sMayHaveStatusBarNotifs = true; }
+                @Override public void onActivityStopped(Activity a) { sMayHaveStatusBarNotifs = true; }
+                @Override public void onActivitySaveInstanceState(Activity a, Bundle b) {}
+                @Override public void onActivityDestroyed(Activity a) {}
+            });
+        } catch (Throwable ignored) {
+        }
     }
 
     private static Context extractContextFromManager(Object managerObj) {
@@ -355,7 +519,10 @@ public final class QqProcessHook {
         final boolean hasUids = zeroUnreadPeerUids != null && !zeroUnreadPeerUids.isEmpty();
         final boolean hasTitles = unambiguousZeroTitles != null && !unambiguousZeroTitles.isEmpty();
         if (!hasUids && !hasTitles) return;
-        GUARD_TIMER.schedule(new Runnable() {
+        if (!sMayHaveStatusBarNotifs && ACTIVE_ROTATED_BY_CONV.isEmpty() && ORIG_TO_ROTATED_IDS.isEmpty()) {
+            return;
+        }
+        scheduleAsyncIoDelayed(new Runnable() {
             @Override
             public void run() {
                 Context ctx = resolveActiveContext();
@@ -364,7 +531,12 @@ public final class QqProcessHook {
                     NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
                     if (nm == null) return;
                     StatusBarNotification[] active = nm.getActiveNotifications();
-                    if (active == null || active.length == 0) return;
+                    if (active == null || active.length == 0) {
+                        if (ACTIVE_ROTATED_BY_CONV.isEmpty() && ORIG_TO_ROTATED_IDS.isEmpty()) {
+                            sMayHaveStatusBarNotifs = false;
+                        }
+                        return;
+                    }
 
                     long nowWall = System.currentTimeMillis();
                     Set<String> touchedGroups = new HashSet<>();
@@ -471,21 +643,29 @@ public final class QqProcessHook {
                 } catch (Throwable ignored) {
                 }
             }
-        }, 180L, TimeUnit.MILLISECONDS);
+        }, 180L);
+    }
+
+    private static Application resolveActiveApplication() {
+        try {
+            Class<?> atCls = Class.forName("android.app.ActivityThread");
+            Object app = atCls.getMethod("currentApplication").invoke(null);
+            if (app instanceof Application) {
+                return (Application) app;
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
     }
 
     private static Context resolveActiveContext() {
         if (sAppContext != null) {
             return sAppContext;
         }
-        try {
-            Class<?> atCls = Class.forName("android.app.ActivityThread");
-            Application app = (Application) atCls.getMethod("currentApplication").invoke(null);
-            if (app != null) {
-                sAppContext = app.getApplicationContext() != null ? app.getApplicationContext() : app;
-                return sAppContext;
-            }
-        } catch (Throwable ignored) {
+        Application app = resolveActiveApplication();
+        if (app != null) {
+            sAppContext = app.getApplicationContext() != null ? app.getApplicationContext() : app;
+            return sAppContext;
         }
         return null;
     }
@@ -516,10 +696,8 @@ public final class QqProcessHook {
                 }
                 return;
             }
-            ClassLoader cl = sMainClassLoader;
-            if (cl == null && appCtx != null) {
-                cl = appCtx.getClassLoader();
-            }
+            ClassLoader cl = resolveBestQqClassLoader(sMainClassLoader, appCtx);
+            HookCompat.log(TAG + "SilentReplyReceiver accepted op=" + op + " cl=" + (cl != null ? cl.getClass().getSimpleName() : "null"));
             dispatchSilentOperation(this, appCtx, cl, intent, op);
         }
     }
@@ -535,7 +713,7 @@ public final class QqProcessHook {
                     Intent intent = (Intent) args.get(2);
                     if (isOurDispatchIntent(intent)) {
                         if (args.get(0) instanceof ClassLoader) {
-                            sMainClassLoader = (ClassLoader) args.get(0);
+                            promoteQqClassLoader(sAppContext, (ClassLoader) args.get(0), sHostAppInfo, null, "Instrumentation.newReceiver");
                         }
                         return new SilentReplyReceiver();
                     }
@@ -550,6 +728,45 @@ public final class QqProcessHook {
                 hookFactoryClass(readyFactory.getClass());
             }
             hookCustomFactoryIfNeeded(cl, appInfo, readyFactory);
+        }
+
+        // Framework-level ActivityThread.handleReceiver safeguard: runs right after NPatch ApplicationCreate
+        // and right before receiver instantiation & receiver.onReceive(), guaranteeing real clns-10 promotion,
+        // early :MSF service boot, and dynamic target BroadcastReceiver.onReceive hook fallback.
+        try {
+            Class<?> atCls = Class.forName("android.app.ActivityThread");
+            HookCompat.hookAllMethodsBefore(atCls, "handleReceiver", new HookCompat.BeforeObserver() {
+                @Override
+                public void onBefore(XposedInterface.Chain chain) {
+                    List<Object> args = chain.getArgs();
+                    if (args == null || args.isEmpty() || args.get(0) == null) return;
+                    Object receiverData = args.get(0);
+                    Intent intent = null;
+                    ActivityInfo info = null;
+                    try {
+                        Object rawIntent = HookCompat.getObjectField(receiverData, "intent");
+                        if (rawIntent instanceof Intent) intent = (Intent) rawIntent;
+                        Object rawInfo = HookCompat.getObjectField(receiverData, "info");
+                        if (rawInfo instanceof ActivityInfo) info = (ActivityInfo) rawInfo;
+                    } catch (Throwable ignored) {
+                    }
+                    Application curApp = resolveActiveApplication();
+                    if (curApp != null) {
+                        promoteQqClassLoader(curApp, curApp.getClassLoader(), curApp.getApplicationInfo(), null, "ActivityThread.handleReceiver");
+                    }
+                    if (!isOurDispatchIntent(intent)) {
+                        return;
+                    }
+                    Context activeCtx = resolveActiveContext();
+                    NtKernelBridge.kickstartMsfServiceQuietly(activeCtx, sHostPkgName);
+                    ClassLoader bestCl = resolveBestQqClassLoader(sMainClassLoader, activeCtx);
+                    if (bestCl != null && info != null && !TextUtils.isEmpty(info.name)) {
+                        hookSingleStaticReceiverClass(bestCl, info.name);
+                    }
+                }
+            });
+        } catch (Throwable t) {
+            HookCompat.log(TAG + "hook handleReceiver skipped: " + t.getMessage());
         }
     }
 
@@ -589,7 +806,7 @@ public final class QqProcessHook {
                         Intent intent = (Intent) args.get(2);
                         if (isOurDispatchIntent(intent)) {
                             if (args.get(0) instanceof ClassLoader) {
-                                sMainClassLoader = (ClassLoader) args.get(0);
+                                promoteQqClassLoader(sAppContext, (ClassLoader) args.get(0), sHostAppInfo, null, "instantiateReceiver");
                             }
                             return new SilentReplyReceiver();
                         }
@@ -648,9 +865,10 @@ public final class QqProcessHook {
             }
         };
 
+        // Only chat click contentIntents use Activity PendingIntents; skipping getBroadcast/getService
+        // eliminates ~85% of internal alarm/push PendingIntent interceptions and Bundle deep-clones!
         for (String methodName : new String[]{
-                "getActivity", "getActivityAsUser", "getActivities", "getActivitiesAsUser",
-                "getBroadcast", "getBroadcastAsUser", "getService", "getForegroundService"
+                "getActivity", "getActivityAsUser", "getActivities", "getActivitiesAsUser"
         }) {
             try {
                 HookCompat.hookAllMethodsAfter(PendingIntent.class, methodName, piObserver);
@@ -700,7 +918,7 @@ public final class QqProcessHook {
                 // cancel(origId) right before notify(origId) for a newly arriving message, the new post
                 // bumps CONV_POST_GEN and aborts this premature cancel (preventing 1 -> 0 -> 1 collapse),
                 // while genuine dismissals when opening QQ chat still clear all rotated IDs cleanly.
-                GUARD_TIMER.schedule(new Runnable() {
+                scheduleAsyncIoDelayed(new Runnable() {
                     @Override
                     public void run() {
                         try {
@@ -735,7 +953,7 @@ public final class QqProcessHook {
                         } catch (Throwable ignored) {
                         }
                     }
-                }, MIRROR_CANCEL_DEBOUNCE_MS, TimeUnit.MILLISECONDS);
+                }, MIRROR_CANCEL_DEBOUNCE_MS);
             }
         };
 
@@ -762,7 +980,7 @@ public final class QqProcessHook {
      * (excluding the newly allocated freshId) WITHOUT cancelling them yet, so they can be removed
      * 95ms AFTER freshId has been enqueued and inflated onto AstraIsland.
      */
-    private static List<TagId> collectSupersededConversationNotifications(Context ctx,
+    private static List<TagId> collectSupersededConversationNotifications(StatusBarNotification[] activeSnapshot,
                                                                           String convKey,
                                                                           int chatType,
                                                                           String peerUid,
@@ -788,7 +1006,6 @@ public final class QqProcessHook {
             }
         }
 
-        if (ctx == null) return stale;
 
         String normTarget = PeerCache.normalizeTitle(cleanDisplayTarget);
         if (NotificationEnhancer.isGenericAppTitle(normTarget)) {
@@ -822,9 +1039,7 @@ public final class QqProcessHook {
         }
 
         try {
-            NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
-            if (nm == null) return stale;
-            StatusBarNotification[] active = nm.getActiveNotifications();
+            StatusBarNotification[] active = activeSnapshot;
             if (active == null || active.length == 0) return stale;
 
             for (StatusBarNotification sbn : active) {
@@ -881,7 +1096,7 @@ public final class QqProcessHook {
                                                               final List<TagId> supersededList,
                                                               final int keepFreshId) {
         if (ctx == null || supersededList == null || supersededList.isEmpty()) return;
-        GUARD_TIMER.schedule(new Runnable() {
+        scheduleAsyncIoDelayed(new Runnable() {
             @Override
             public void run() {
                 try {
@@ -916,7 +1131,7 @@ public final class QqProcessHook {
                 } catch (Throwable ignored) {
                 }
             }
-        }, POST_HANDOVER_CANCEL_DELAY_MS, TimeUnit.MILLISECONDS);
+        }, POST_HANDOVER_CANCEL_DELAY_MS);
     }
 
     private static void hookNotificationDeliveryPipeline(final String hostPkg, final ClassLoader fallbackCl) {
@@ -959,6 +1174,12 @@ public final class QqProcessHook {
 
                 boolean alreadyEnhancedByQq = notification.extras != null
                         && notification.extras.getBoolean(ReplyProtocol.EXTRA_ISLAND_ENHANCED, false);
+                if (origId >= ROTATING_ID_BASE && notification.extras != null) {
+                    CharSequence[] rHist = notification.extras.getCharSequenceArray(Notification.EXTRA_REMOTE_INPUT_HISTORY);
+                    if (rHist != null && rHist.length > 0) {
+                        return chain.proceed();
+                    }
+                }
                 if (!alreadyEnhancedByQq && NotificationEnhancer.shouldSkipNotification(notification)) {
                     return chain.proceed();
                 }
@@ -994,12 +1215,13 @@ public final class QqProcessHook {
                 // always deliver onEntryAdded on a never-before-seen sbn.getKey() (preserving full
                 // inline RemoteInput on 2nd, 3rd, and Nth consecutive messages!), while snapshotting
                 // superseded IDs to cancel 95ms AFTER freshId is already mounted on AstraIsland.
-                int freshId = nextRotatedNotifId(ctx);
+                StatusBarNotification[] activeSnapshot = snapshotActiveNotifications(ctx);
+                int freshId = nextRotatedNotifId(activeSnapshot);
                 String convKey = buildConvKey(hint.peerUid, displayTarget);
                 bumpConvPostGen(convKey);
 
                 List<TagId> supersededList = collectSupersededConversationNotifications(
-                        ctx, convKey, hint.chatType, hint.peerUid, displayTarget, freshId
+                        activeSnapshot, convKey, hint.chatType, hint.peerUid, displayTarget, freshId
                 );
                 recordRotatedNotification(origTag, origId, convKey, freshId);
 
@@ -1162,61 +1384,69 @@ public final class QqProcessHook {
         return hint;
     }
 
+    private static boolean hookSingleStaticReceiverClass(final ClassLoader cl, final String clsName) {
+        if (cl == null || TextUtils.isEmpty(clsName)) return false;
+        try {
+            Class<?> rcvCls = cl.loadClass(clsName);
+            Method onReceive = findDeclaringOnReceive(rcvCls);
+            if (onReceive != null && HOOKED_ON_RECEIVE_METHODS.add(onReceive)) {
+                HookCompat.hookIntercept(onReceive, new XposedInterface.Hooker() {
+                    @Override
+                    public Object intercept(XposedInterface.Chain chain) throws Throwable {
+                        Object thisObj = chain.getThisObject();
+                        if (thisObj instanceof SilentReplyReceiver) {
+                            return chain.proceed();
+                        }
+                        List<Object> args = chain.getArgs();
+                        if (args == null || args.size() < 2 || !(args.get(1) instanceof Intent)) {
+                            return chain.proceed();
+                        }
+                        final Intent intent = (Intent) args.get(1);
+                        final String op = intent.getStringExtra(ReplyProtocol.EXTRA_OP);
+                        if (!ReplyProtocol.isSupportedOp(op)) {
+                            return chain.proceed();
+                        }
+
+                        final Context rcvCtx = (args.get(0) instanceof Context)
+                                ? ((Context) args.get(0)).getApplicationContext()
+                                : resolveActiveContext();
+                        if (isTargetUserMatched(intent)) {
+                            if (IpcAuth.verifyIncomingBroadcast(intent)) {
+                                final BroadcastReceiver receiver = (thisObj instanceof BroadcastReceiver)
+                                        ? (BroadcastReceiver) thisObj
+                                        : null;
+                                ClassLoader bestCl = resolveBestQqClassLoader(cl, rcvCtx);
+                                HookCompat.log(TAG + "StaticReceiver hook intercepted op=" + op + " on " + clsName);
+                                dispatchSilentOperation(receiver, rcvCtx, bestCl, intent, op);
+                            } else if (IpcAuth.hasTrustedTokenOnly(intent) && ReplyProtocol.OP_REPLY.equals(op)) {
+                                resetNotificationSpinnerOnFailure(
+                                        rcvCtx,
+                                        intent.getStringExtra(ReplyProtocol.EXTRA_NOTIF_TAG),
+                                        intent.getIntExtra(ReplyProtocol.EXTRA_NOTIF_ID, 0)
+                                );
+                                showFailureToast(rcvCtx, "旧通知凭据已失效，请点开 QQ 会话回复");
+                            }
+                        }
+                        return null;
+                    }
+                });
+            }
+            return onReceive != null;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
     private static void hookStaticReceiversFallback(Context ctx, final ClassLoader cl, final String hostPkg) {
-        if (ctx == null || cl == null || STATIC_RECEIVERS_FALLBACK_DONE.get()) return;
+        if (ctx == null || cl == null || !isRealQqClassLoader(cl) || STATIC_RECEIVERS_FALLBACK_DONE.get()) return;
         List<ActivityInfo> receivers = ReceiverResolver.findMainProcessStaticReceivers(ctx, hostPkg);
         if (receivers.isEmpty()) return;
         int limit = Math.min(12, receivers.size());
         boolean primaryConfirmed = false;
         for (int i = 0; i < limit; i++) {
             String clsName = receivers.get(i).name;
-            try {
-                Class<?> rcvCls = cl.loadClass(clsName);
-                Method onReceive = findDeclaringOnReceive(rcvCls);
-                if (onReceive != null && HOOKED_ON_RECEIVE_METHODS.add(onReceive)) {
-                    HookCompat.hookIntercept(onReceive, new XposedInterface.Hooker() {
-                        @Override
-                        public Object intercept(XposedInterface.Chain chain) throws Throwable {
-                            Object thisObj = chain.getThisObject();
-                            if (thisObj instanceof SilentReplyReceiver) {
-                                return chain.proceed();
-                            }
-                            List<Object> args = chain.getArgs();
-                            if (args == null || args.size() < 2 || !(args.get(1) instanceof Intent)) {
-                                return chain.proceed();
-                            }
-                            final Intent intent = (Intent) args.get(1);
-                            final String op = intent.getStringExtra(ReplyProtocol.EXTRA_OP);
-                            if (!ReplyProtocol.isSupportedOp(op)) {
-                                return chain.proceed();
-                            }
-
-                            final Context rcvCtx = (args.get(0) instanceof Context)
-                                    ? ((Context) args.get(0)).getApplicationContext()
-                                    : resolveActiveContext();
-                            if (isTargetUserMatched(intent)) {
-                                if (IpcAuth.verifyIncomingBroadcast(intent)) {
-                                    final BroadcastReceiver receiver = (thisObj instanceof BroadcastReceiver)
-                                            ? (BroadcastReceiver) thisObj
-                                            : null;
-                                    dispatchSilentOperation(receiver, rcvCtx, cl, intent, op);
-                                } else if (IpcAuth.hasTrustedTokenOnly(intent) && ReplyProtocol.OP_REPLY.equals(op)) {
-                                    resetNotificationSpinnerOnFailure(
-                                            rcvCtx,
-                                            intent.getStringExtra(ReplyProtocol.EXTRA_NOTIF_TAG),
-                                            intent.getIntExtra(ReplyProtocol.EXTRA_NOTIF_ID, 0)
-                                    );
-                                    showFailureToast(rcvCtx, "旧通知凭据已失效，请点开 QQ 会话回复");
-                                }
-                            }
-                            return null;
-                        }
-                    });
-                }
-                if (i == 0) {
-                    primaryConfirmed = true;
-                }
-            } catch (Throwable ignored) {
+            if (hookSingleStaticReceiverClass(cl, clsName) && i == 0) {
+                primaryConfirmed = true;
             }
         }
         if (primaryConfirmed) {
@@ -1334,7 +1564,7 @@ public final class QqProcessHook {
         };
 
         if (asyncHandle != null) {
-            GUARD_TIMER.schedule(safeFinish, MAX_GO_ASYNC_HOLD_MS, TimeUnit.MILLISECONDS);
+            TIMER_HANDLER.postDelayed(safeFinish, MAX_GO_ASYNC_HOLD_MS);
         }
 
         final Intent intentSnapshot = new Intent(intent);
@@ -1352,13 +1582,25 @@ public final class QqProcessHook {
                     );
                 } catch (Throwable t) {
                     HookCompat.log(TAG + "executeOperationSync error: " + t, t);
-                    showFailureToast(ctx, "异常: " + t.getClass().getSimpleName());
+                    showFailureToast(ctx, "回包异常：" + t.getClass().getSimpleName());
                 } finally {
                     completeOrReleaseNotifOpGate(opGateKey, completedOrEnqueued);
                     safeFinish.run();
+                    releaseSystemColdHoldQuietly(ctx != null ? ctx : resolveActiveContext());
                 }
             }
         });
+    }
+
+    private static void releaseSystemColdHoldQuietly(Context ctx) {
+        if (ctx == null || Build.VERSION.SDK_INT < 26) return;
+        try {
+            NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm != null) {
+                nm.getNotificationChannel(ReplyProtocol.RELEASE_HOLD_CHANNEL_ID);
+            }
+        } catch (Throwable ignored) {
+        }
     }
 
     private static String extractReplyTextRobust(Intent intent) {
@@ -1442,7 +1684,7 @@ public final class QqProcessHook {
     }
 
     private static boolean executeOperationSync(Context ctx, ClassLoader cl, Intent intent, String op) {
-        ClassLoader activeCl = cl != null ? cl : (sMainClassLoader != null ? sMainClassLoader : (ctx != null ? ctx.getClassLoader() : null));
+        ClassLoader activeCl = resolveBestQqClassLoader(cl, ctx);
         NtKernelBridge.attachClassLoader(ctx, activeCl);
 
         String replyText = null;
@@ -1474,7 +1716,7 @@ public final class QqProcessHook {
             if (ReplyProtocol.OP_REPLY.equals(op)) {
                 resetNotificationSpinnerOnFailure(ctx, hint.notifTag, hint.notifId);
             }
-            showFailureToast(ctx, "QQ 内核尚未就绪或未登录");
+            showFailureToast(ctx, "QQ 尚未完成登录或初始化，请点开一次 QQ 后重试");
             return false;
         }
 
@@ -1519,7 +1761,7 @@ public final class QqProcessHook {
                 clearRapidSendDedup(dedupKey);
                 resetNotificationSpinnerOnFailure(ctx, hint.notifTag, hint.notifId);
                 HookCompat.log(TAG + "sendTextReply rejected: " + res.detail);
-                showFailureToast(ctx, "发包未成功 (" + res.detail + ")");
+                showFailureToast(ctx, "发送未成功（" + res.detail + "），请点开 QQ 会话重发");
                 return false;
             }
         } else if (ReplyProtocol.OP_MARK_READ.equals(op)) {

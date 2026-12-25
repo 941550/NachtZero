@@ -3,6 +3,7 @@ package com.nacht.zero;
 import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
+import android.os.Binder;
 import android.os.Build;
 import android.os.Bundle;
 import android.net.Uri;
@@ -65,7 +66,17 @@ public final class IpcAuth {
         tokenIntent.setPackage(safeCreatorPkg);
         int reqCode = 0x515100 ^ (userId & 0xFFFF);
         int flags = PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE;
-        PendingIntent minted = PendingIntent.getBroadcast(creatorContext, reqCode, tokenIntent, flags);
+        PendingIntent minted;
+        if (Process.myUid() == Process.SYSTEM_UID) {
+            final long ident = Binder.clearCallingIdentity();
+            try {
+                minted = PendingIntent.getBroadcast(creatorContext, reqCode, tokenIntent, flags);
+            } finally {
+                Binder.restoreCallingIdentity(ident);
+            }
+        } else {
+            minted = PendingIntent.getBroadcast(creatorContext, reqCode, tokenIntent, flags);
+        }
         if (minted != null && TOKEN_CACHE.size() < 32) {
             TOKEN_CACHE.put(cacheKey, minted);
         }

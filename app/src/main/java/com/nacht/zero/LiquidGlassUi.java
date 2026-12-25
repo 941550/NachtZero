@@ -91,8 +91,9 @@ public final class LiquidGlassUi {
 
     public static final class SceneController {
         private static final long HIGH_FPS_TAIL_MS = 1350L;
+        private static final long AMBIENT_SETTLE_TAIL_MS = 4200L;
         private static final long COORD_REFRESH_WINDOW_MS = 520L;
-        private static final long IDLE_FRAME_INTERVAL_MS = 66L; // ~15fps ultra-low-power ambient silk breath
+        private static final long IDLE_FRAME_INTERVAL_MS = 66L; // ~15fps settle, then 0fps auto-sleep
 
         private static final class BoundEntry {
             final WeakReference<View> viewRef;
@@ -127,6 +128,7 @@ public final class LiquidGlassUi {
         private boolean mCallbackScheduled = false;
         private boolean mCoordsDirty = true;
         private long mHighFpsUntilMs = 0L;
+        private long mAmbientSleepAfterMs = 0L;
         private long mCoordRefreshUntilMs = 0L;
         private int mLastRootW = 0;
         private int mLastRootH = 0;
@@ -146,22 +148,26 @@ public final class LiquidGlassUi {
             mRootView = rootView;
             long now = SystemClock.elapsedRealtime();
             mHighFpsUntilMs = now + HIGH_FPS_TAIL_MS;
+            mAmbientSleepAfterMs = now + AMBIENT_SETTLE_TAIL_MS;
             mCoordRefreshUntilMs = now + COORD_REFRESH_WINDOW_MS;
         }
 
         private void scheduleNextFrame(long nowMs) {
             if (!mRunning || mCallbackScheduled) return;
-            mCallbackScheduled = true;
             if (mFingerDown || nowMs < mHighFpsUntilMs) {
+                mCallbackScheduled = true;
                 Choreographer.getInstance().postFrameCallback(mFrameCallback);
-            } else {
+            } else if (nowMs < mAmbientSleepAfterMs) {
+                mCallbackScheduled = true;
                 Choreographer.getInstance().postFrameCallbackDelayed(mFrameCallback, IDLE_FRAME_INTERVAL_MS);
             }
+            // Else: 0fps deep-idle sleep (0% CPU/GPU while user reads static text; wakes instantly on touch/scroll!)
         }
 
         private void wakeHighFps(long durationMs, boolean refreshCoords) {
             long now = SystemClock.elapsedRealtime();
             mHighFpsUntilMs = Math.max(mHighFpsUntilMs, now + durationMs);
+            mAmbientSleepAfterMs = Math.max(mAmbientSleepAfterMs, now + Math.max(AMBIENT_SETTLE_TAIL_MS, durationMs + 2800L));
             if (refreshCoords) {
                 mCoordsDirty = true;
                 mCoordRefreshUntilMs = Math.max(mCoordRefreshUntilMs, now + COORD_REFRESH_WINDOW_MS);
@@ -329,6 +335,9 @@ public final class LiquidGlassUi {
                     continue;
                 }
                 if (!v.isShown() || v.getWidth() <= 0 || v.getHeight() <= 0) {
+                    continue;
+                }
+                if (mModalActive && entry.drawable.getTier() < TIER_MODAL) {
                     continue;
                 }
                 if (refreshCoordsNow || !entry.hasCachedLoc) {
