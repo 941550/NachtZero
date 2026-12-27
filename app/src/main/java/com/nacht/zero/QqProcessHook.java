@@ -411,6 +411,7 @@ public final class QqProcessHook {
                         sAppContext = appCtx;
                         if (isMainProcess) {
                             promoteQqClassLoader(appCtx, app.getClassLoader(), app.getApplicationInfo(), readyFactory, "Application.attach");
+                            AstraIslandBridge.initIfNeeded(appCtx);
                         }
                     }
                 }
@@ -428,6 +429,7 @@ public final class QqProcessHook {
                             promoteQqClassLoader(appCtx, app.getClassLoader(), app.getApplicationInfo(), readyFactory, "callApplicationOnCreate");
                             hookStaticReceiversFallback(sAppContext, sMainClassLoader, hostPkg);
                             registerOneShotForegroundPrewarm(app);
+                            AstraIslandBridge.initIfNeeded(appCtx);
                         }
                     }
                 }
@@ -519,6 +521,7 @@ public final class QqProcessHook {
         final boolean hasUids = zeroUnreadPeerUids != null && !zeroUnreadPeerUids.isEmpty();
         final boolean hasTitles = unambiguousZeroTitles != null && !unambiguousZeroTitles.isEmpty();
         if (!hasUids && !hasTitles) return;
+        AstraIslandBridge.endByZeroUnreadBatch(zeroUnreadPeerUids, unambiguousZeroTitles);
         if (!sMayHaveStatusBarNotifs && ACTIVE_ROTATED_BY_CONV.isEmpty() && ORIG_TO_ROTATED_IDS.isEmpty()) {
             return;
         }
@@ -942,6 +945,10 @@ public final class QqProcessHook {
                                     }
                                 }
                                 removeRotatedConvMapping(rotId);
+                                AstraIslandBridge.endByNotificationId(rotId);
+                                if (!TextUtils.isEmpty(ck)) {
+                                    AstraIslandBridge.endByConversation(ck, null, null);
+                                }
                                 try {
                                     nm.cancel(null, rotId);
                                 } catch (Throwable ignored) {
@@ -971,6 +978,7 @@ public final class QqProcessHook {
                 ORIG_SLOT_OWNER_CONV.clear();
                 ACTIVE_ROTATED_BY_CONV.clear();
                 clearRotatedConvMappings();
+                AstraIslandBridge.endAllActive();
             }
         });
     }
@@ -1102,12 +1110,28 @@ public final class QqProcessHook {
                 try {
                     NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
                     if (nm == null) return;
+                    Set<String> inFlightKeys = null;
+                    try {
+                        StatusBarNotification[] liveNow = nm.getActiveNotifications();
+                        if (liveNow != null) {
+                            for (StatusBarNotification sbn : liveNow) {
+                                if (AstraIslandBridge.hasInFlightRemoteInput(sbn)) {
+                                    if (inFlightKeys == null) inFlightKeys = new HashSet<>();
+                                    inFlightKeys.add(origKey(sbn.getTag(), sbn.getId()));
+                                }
+                            }
+                        }
+                    } catch (Throwable ignored) {
+                    }
                     Set<Integer> convSet = !TextUtils.isEmpty(convKey) ? ACTIVE_ROTATED_BY_CONV.get(convKey) : null;
                     INTERNAL_CANCEL_GUARD.set(Boolean.TRUE);
                     try {
                         for (TagId item : supersededList) {
                             if (item == null) continue;
                             if (item.id == keepFreshId && item.tag == null) {
+                                continue;
+                            }
+                            if (inFlightKeys != null && inFlightKeys.contains(origKey(item.tag, item.id))) {
                                 continue;
                             }
                             if (convSet != null && item.tag == null) {
@@ -1211,19 +1235,27 @@ public final class QqProcessHook {
                         !TextUtils.isEmpty(hint.title) ? hint.title : NotificationEnhancer.extractNotificationTitle(notification)
                 );
 
-                // Allocate a brand-new rotated notification ID on every post so SystemUI & AstraFlow
-                // always deliver onEntryAdded on a never-before-seen sbn.getKey() (preserving full
-                // inline RemoteInput on 2nd, 3rd, and Nth consecutive messages!), while snapshotting
-                // superseded IDs to cancel 95ms AFTER freshId is already mounted on AstraIsland.
                 StatusBarNotification[] activeSnapshot = snapshotActiveNotifications(ctx);
-                int freshId = nextRotatedNotifId(activeSnapshot);
                 String convKey = buildConvKey(hint.peerUid, displayTarget);
                 bumpConvPostGen(convKey);
 
-                List<TagId> supersededList = collectSupersededConversationNotifications(
-                        activeSnapshot, convKey, hint.chatType, hint.peerUid, displayTarget, freshId
-                );
-                recordRotatedNotification(origTag, origId, convKey, freshId);
+                boolean trySdk = !TextUtils.isEmpty(convKey) && AstraIslandBridge.canAttemptSdkPublish(ctx);
+                Integer existingSdkNotifId = trySdk ? AstraIslandBridge.getActiveConversationNotifId(convKey) : null;
+                boolean reusedActiveNotifId = false;
+                int freshId;
+                if (existingSdkNotifId != null && existingSdkNotifId > 0) {
+                    freshId = existingSdkNotifId;
+                    if (activeSnapshot != null) {
+                        for (StatusBarNotification sbn : activeSnapshot) {
+                            if (sbn != null && sbn.getTag() == null && sbn.getId() == freshId) {
+                                reusedActiveNotifId = true;
+                                break;
+                            }
+                        }
+                    }
+                } else {
+                    freshId = nextRotatedNotifId(activeSnapshot);
+                }
 
                 hint.notifTag = null;
                 hint.notifId = freshId;
@@ -1234,6 +1266,30 @@ public final class QqProcessHook {
                 if (!enhanced) {
                     return chain.proceed();
                 }
+
+                boolean sdkAccepted = false;
+                if (trySdk) {
+                    String cleanBody = NotificationEnhancer.extractNotificationText(notification);
+                    sdkAccepted = AstraIslandBridge.tryPublishMessage(
+                            ctx, convKey, freshId, displayTarget, cleanBody, notification, hint
+                    );
+                }
+
+                if (!sdkAccepted && reusedActiveNotifId) {
+                    // SDK 投送未接管（例如宿主未开启外部应用接入），回退到全新旋转通知 ID 链路
+                    freshId = nextRotatedNotifId(activeSnapshot);
+                    hint.notifTag = null;
+                    hint.notifId = freshId;
+                    NotificationEnhancer.stripStaleInjectedExtras(notification);
+                    if (!NotificationEnhancer.attachDirectReplyActions(ctx, hostPkg, staticReceiver, notification, hint)) {
+                        return chain.proceed();
+                    }
+                }
+
+                List<TagId> supersededList = collectSupersededConversationNotifications(
+                        activeSnapshot, convKey, hint.chatType, hint.peerUid, displayTarget, freshId
+                );
+                recordRotatedNotification(origTag, origId, convKey, freshId);
 
                 Object[] newArgs = args.toArray(new Object[0]);
                 if (tagIdx >= 0) {
@@ -1860,6 +1916,7 @@ public final class QqProcessHook {
         if (!TextUtils.isEmpty(convKey)) {
             bumpConvPostGen(convKey);
         }
+        AstraIslandBridge.endByConversation(convKey, resolvedPeerUid, PeerCache.normalizeTitle(hintTitle));
 
         Set<Integer> extraTrackedIds = null;
         if (!TextUtils.isEmpty(convKey)) {
@@ -2017,5 +2074,106 @@ public final class QqProcessHook {
 
     private static boolean normTargetEquals(String a, String b) {
         return !TextUtils.isEmpty(a) && a.equals(b);
+    }
+
+    public static void handleSdkReplyFromIsland(final Context ctx,
+                                                final AstraIslandBridge.SessionRecord rec,
+                                                final String rawReply) {
+        if (rec == null) return;
+        REPLY_WORKER.execute(new Runnable() {
+            @Override
+            public void run() {
+                Context activeCtx = ctx != null ? ctx : resolveActiveContext();
+                ClassLoader activeCl = resolveBestQqClassLoader(sMainClassLoader, activeCtx);
+                NtKernelBridge.attachClassLoader(activeCtx, activeCl);
+
+                if (rawReply == null || rawReply.trim().isEmpty()) {
+                    showFailureToast(activeCtx, "回复内容不能为空");
+                    AstraIslandBridge.restoreCardAfterFailedReply(rec);
+                    return;
+                }
+                ReplyProtocol.RouteHint hint = rec.hint != null ? rec.hint.copy() : new ReplyProtocol.RouteHint();
+                if (TextUtils.isEmpty(hint.title)) {
+                    hint.title = rec.sender;
+                }
+
+                if (!NtKernelBridge.awaitKernelReady(activeCl, ReplyProtocol.COLD_WAKE_TIMEOUT_MS)) {
+                    showFailureToast(activeCtx, "QQ 尚未完成登录或初始化，请点开一次 QQ 后重试");
+                    AstraIslandBridge.restoreCardAfterFailedReply(rec);
+                    return;
+                }
+
+                NtKernelBridge.ResolveResult resolved = NtKernelBridge.resolveNtContact(activeCtx, activeCl, hint);
+                if (resolved.contact == null) {
+                    if (ReplyProtocol.ERR_AMBIGUOUS_TITLE.equals(resolved.diag)) {
+                        showFailureToast(activeCtx, "检测到重名会话，为防发错人已拦截，请点开会话回复");
+                    } else if (ReplyProtocol.ERR_TYPE_UID_MISMATCH.equals(resolved.diag)
+                            || ReplyProtocol.ERR_SELF_UID_GUARD.equals(resolved.diag)) {
+                        showFailureToast(activeCtx, "会话身份校验未通过，为防发错已拦截");
+                    } else {
+                        showFailureToast(activeCtx, "未能唯一确认会话目标，为防发错请点开 QQ 回复");
+                    }
+                    AstraIslandBridge.restoreCardAfterFailedReply(rec);
+                    return;
+                }
+
+                String contactKey = NtKernelBridge.describeContactKey(resolved.contact);
+                String resolvedPeerUid = extractPeerUidFromKey(contactKey, hint.peerUid);
+                int resolvedChatType = extractChatTypeFromKey(contactKey, hint.chatType);
+                String dedupKey = contactKey + "|" + rawReply.trim();
+                if (checkAndRecordRapidSendDedup(dedupKey)) {
+                    AstraIslandBridge.finishSessionWithOutro(rec.activityId, true, "已发送");
+                    cancelHostNotification(activeCtx, null, rec.notifId, resolvedChatType, resolvedPeerUid, hint.title);
+                    return;
+                }
+
+                NtKernelBridge.SendResult res = NtKernelBridge.sendTextReply(activeCl, resolved.contact, rawReply);
+                if (res.success) {
+                    refreshRapidSendDedupOnComplete(dedupKey);
+                    AstraIslandBridge.finishSessionWithOutro(rec.activityId, true, "已发送");
+                    cancelHostNotification(activeCtx, null, rec.notifId, resolvedChatType, resolvedPeerUid, hint.title);
+                    NtKernelBridge.markConversationRead(activeCl, resolved.contact);
+                    if (res.inFlightEnqueued) {
+                        showFailureToast(activeCtx, "网络较慢，消息已入队交由 QQ 后台发送");
+                    }
+                } else {
+                    clearRapidSendDedup(dedupKey);
+                    showFailureToast(activeCtx, "发送未成功（" + res.detail + "），请重试或点开会话重发");
+                    AstraIslandBridge.restoreCardAfterFailedReply(rec);
+                }
+            }
+        });
+    }
+
+    public static void handleSdkMarkReadFromIsland(final Context ctx,
+                                                   final AstraIslandBridge.SessionRecord rec) {
+        if (rec == null) return;
+        REPLY_WORKER.execute(new Runnable() {
+            @Override
+            public void run() {
+                Context activeCtx = ctx != null ? ctx : resolveActiveContext();
+                ClassLoader activeCl = resolveBestQqClassLoader(sMainClassLoader, activeCtx);
+                NtKernelBridge.attachClassLoader(activeCtx, activeCl);
+
+                ReplyProtocol.RouteHint hint = rec.hint != null ? rec.hint.copy() : new ReplyProtocol.RouteHint();
+                if (TextUtils.isEmpty(hint.title)) {
+                    hint.title = rec.sender;
+                }
+
+                AstraIslandBridge.finishSessionWithOutro(rec.activityId, true, "已标为已读");
+                cancelHostNotification(activeCtx, null, rec.notifId, hint.chatType, hint.peerUid, hint.title);
+
+                if (NtKernelBridge.awaitKernelReady(activeCl, ReplyProtocol.COLD_WAKE_TIMEOUT_MS)) {
+                    NtKernelBridge.ResolveResult resolved = NtKernelBridge.resolveNtContact(activeCtx, activeCl, hint);
+                    if (resolved.contact != null) {
+                        String contactKey = NtKernelBridge.describeContactKey(resolved.contact);
+                        String resolvedPeerUid = extractPeerUidFromKey(contactKey, hint.peerUid);
+                        int resolvedChatType = extractChatTypeFromKey(contactKey, hint.chatType);
+                        cancelHostNotification(activeCtx, null, rec.notifId, resolvedChatType, resolvedPeerUid, hint.title);
+                        NtKernelBridge.markConversationRead(activeCl, resolved.contact);
+                    }
+                }
+            }
+        });
     }
 }

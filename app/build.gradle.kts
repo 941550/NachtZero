@@ -10,8 +10,8 @@ android {
         applicationId = "com.nacht.zero"
         minSdk = 29
         targetSdk = 35
-        versionCode = 36
-        versionName = "1.4.6"
+        versionCode = 37
+        versionName = "1.5.0"
     }
 
     buildTypes {
@@ -29,6 +29,12 @@ android {
     packaging {
         resources {
             pickFirsts += "META-INF/xposed/*"
+            excludes += setOf(
+                "META-INF/*.kotlin_module",
+                "META-INF/com.android.tools/**",
+                "kotlin/**",
+                "DebugProbesKt.bin"
+            )
         }
     }
 
@@ -42,4 +48,6 @@ dependencies {
     compileOnly(files("libs/libxposed-api-102.0.0.jar"))
     implementation(files("libs/libxposed-service-102.0.0.jar"))
     implementation(files("libs/libxposed-interface-102.0.0.jar"))
+    implementation(files("libs/astraisland-sdk-0.2.0.aar"))
+    implementation("org.jetbrains.kotlin:kotlin-stdlib:2.1.20")
 }

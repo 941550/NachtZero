@@ -1,5 +1,9 @@
 -dontobfuscate
 -dontwarn io.github.libxposed.**
 -dontwarn android.**
+-dontwarn kotlin.**
+-dontwarn org.jetbrains.annotations.**
 -keep class com.nacht.zero.** { *; }
 -keep class io.github.libxposed.service.XposedProvider { *; }
+-keep class com.astraisland.protocol.IIslandClient** { *; }
+-keep class com.astraisland.protocol.IIslandSession** { *; }

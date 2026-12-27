@@ -1,14 +1,20 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.nacht.zero"
-    android:versionCode="36"
-    android:versionName="1.4.6">
+    android:versionCode="37"
+    android:versionName="1.5.0">
 
     <uses-sdk
         android:minSdkVersion="29"
         android:targetSdkVersion="35" />
 
-    <!-- 100% 纯离线现代 API 102 架构：0 项安卓系统权限（内置可选快捷重启需 Root），无旧版 Xposed meta-data -->
+    <!-- 星河岛 SDK 0.2.0 投送权限与宿主包可见性声明（无安卓系统隐私权限，无联网权限） -->
+    <uses-permission android:name="com.astraflow.tool.island.permission.PUBLISH_ACTIVITY" />
+
+    <queries>
+        <package android:name="com.astraflow.tool" />
+    </queries>
+
     <application
         android:label="@string/app_name"
         android:description="@string/xposed_desc"

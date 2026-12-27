@@ -3,10 +3,14 @@ package com.nacht.zero;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.content.Context;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.text.TextUtils;
 import android.widget.Toast;
+import com.astraisland.sdk.IslandClient;
 import io.github.libxposed.service.XposedService;
 import io.github.libxposed.service.XposedServiceHelper;
 
@@ -17,17 +21,32 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * UI-side bridge to io.github.libxposed:service:102.0.0.
- * Caches the bound XposedService instance across Activity recreations, inspects live LSPosed
- * framework name/version/API level (>= 102 check), and queries/requests module scope.
- *
- * IMPORTANT: Never imports io.github.libxposed.api.* so MainActivity runs cleanly in app process.
+ * 面板端与 libxposed:service:102.0.0 及星河岛宿主环境的检测桥接。
+ * 注意：不引用 io.github.libxposed.api.*，确保在普通应用进程内直接运行。
  */
 public final class ModuleStatus {
     public static final int REQUIRED_MIN_LSP_API = 102;
+    public static final String ASTRA_SDK_VERSION = IslandClient.SDK_VERSION;
+    public static final int ASTRA_SDK_PROTOCOL = IslandClient.PROTOCOL_VERSION;
 
     public interface StatusListener {
         void onStatusUpdated(Snapshot snapshot);
+    }
+
+    public static final class AstraHostInfo {
+        public final boolean installed;
+        public final int hostProtocol;
+        public final String versionName;
+
+        public AstraHostInfo(boolean installed, int hostProtocol, String versionName) {
+            this.installed = installed;
+            this.hostProtocol = hostProtocol;
+            this.versionName = versionName == null ? "" : versionName;
+        }
+
+        public boolean isSdkProtocolMatched() {
+            return installed && hostProtocol == ASTRA_SDK_PROTOCOL;
+        }
     }
 
     public static final class Snapshot {
@@ -131,6 +150,47 @@ public final class ModuleStatus {
         } catch (Throwable ignored) {
         }
         return null;
+    }
+
+    public static AstraHostInfo queryAstraHostInfo(Context ctx) {
+        if (ctx == null) {
+            return new AstraHostInfo(false, 0, "");
+        }
+        try {
+            PackageManager pm = ctx.getPackageManager();
+            if (pm != null) {
+                PackageInfo pi = pm.getPackageInfo(ReplyProtocol.ASTRAFLOW_PKG, PackageManager.GET_META_DATA);
+                if (pi != null) {
+                    int proto = 0;
+                    if (pi.applicationInfo != null && pi.applicationInfo.metaData != null) {
+                        proto = pi.applicationInfo.metaData.getInt(ReplyProtocol.META_HOST_PROTOCOL, 0);
+                    }
+                    return new AstraHostInfo(true, Math.max(0, proto), pi.versionName);
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        if (Build.VERSION.SDK_INT >= 26) {
+            try {
+                NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+                if (nm != null) {
+                    NotificationChannel ch = nm.getNotificationChannel(ReplyProtocol.HOST_PROTO_CHANNEL_ID);
+                    if (ch != null && ch.getName() != null) {
+                        String raw = ch.getName().toString();
+                        if (raw.startsWith("PROTO|")) {
+                            String[] parts = raw.split("\\|", -1);
+                            int proto = parts.length >= 2 ? Integer.parseInt(parts[1].trim()) : 0;
+                            String ver = parts.length >= 3 ? parts[2].trim() : "";
+                            if (proto > 0 || !TextUtils.isEmpty(ver)) {
+                                return new AstraHostInfo(true, Math.max(0, proto), ver);
+                            }
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        return new AstraHostInfo(false, 0, "");
     }
 
     public static Snapshot getLatestSnapshot() {

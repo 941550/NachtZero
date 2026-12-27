@@ -3,9 +3,7 @@ package com.nacht.zero;
 import android.text.TextUtils;
 
 /**
- * Shared constants and NTQQ / Legacy QQ session type conversion (v1.2.6).
- * Direct reply (C2C + Group), Mark-as-Read button, Auto-Read, and Auto-Dismiss Island
- * are permanently enabled out-of-the-box without cross-process XSharedPreferences fragility.
+ * 跨进程常量、星河岛宿主协议标识及 NTQQ 会话类型映射。
  */
 public final class ReplyProtocol {
     private ReplyProtocol() {}
@@ -15,6 +13,10 @@ public final class ReplyProtocol {
     public static final String PKG_TIM = "com.tencent.tim";
     public static final String PKG_ANDROID = "android";
 
+    public static final String ASTRAFLOW_PKG = "com.astraflow.tool";
+    public static final String META_HOST_PROTOCOL = "com.astraisland.HOST_PROTOCOL";
+    public static final String PERM_PUBLISH_ACTIVITY = "com.astraflow.tool.island.permission.PUBLISH_ACTIVITY";
+
     public static final String LOCAL_UI_PREF = "nacht_zero_local_ui";
     public static final String HOST_PEER_CACHE_PREF = "nacht_zero_peer_cache";
     public static final String KEY_DISCLAIMER_ACCEPTED = "disclaimer_accepted_v5";
@@ -22,6 +24,7 @@ public final class ReplyProtocol {
     public static final long COLD_WAKE_TIMEOUT_MS = 15_500L;
     public static final String RELEASE_HOLD_CHANNEL_ID = "__nachtzero_release_hold__";
     public static final String IPC_KEY_CHANNEL_ID = "__nachtzero_ipc_key__";
+    public static final String HOST_PROTO_CHANNEL_ID = "__nachtzero_host_proto__";
 
     // Notification & Intent markers
     public static final String REMOTE_INPUT_KEY = "qq_island_remote_input_text";
@@ -67,14 +70,7 @@ public final class ReplyProtocol {
     }
 
     /**
-     * Skips heavy non-messaging QQ/TIM sub-processes (WebView :tool, album :peak, mini-programs :mini/:wxa,
-     * Chromium sandboxes, video/zplan) so PendingIntent deep-cloning & notification hooks only mount
-     * in the main process and push/notification sub-processes.
-     */
-    /**
-     * Strictly mounts QqProcessHook ONLY in the main QQ / TIM process (0 hooks, 0 threads, and 0
-     * PendingIntent caches inside :MSF, :push, :qzone, :av, :tool, :peak, :mini, or any sub-process;
-     * sub-process or vendor offline notifications are handled zero-overhead by SystemServerHook).
+     * 仅在 QQ / TIM 主进程内挂载进程钩子，子进程与离线推送统一交由 system_server 处理。
      */
     public static boolean shouldHookQqProcess(String hostPkg, String procName) {
         if (TextUtils.isEmpty(hostPkg)) return false;
@@ -85,12 +81,6 @@ public final class ReplyProtocol {
         return OP_REPLY.equals(op) || OP_MARK_READ.equals(op);
     }
 
-    /**
-     * Hard firewall against cross-type misrouting (C2C friend vs Group/Discuss chat):
-     *   - Group (2) and Discuss (3) peerUids are strictly numeric codes (NEVER personal "u_..." UIDs).
-     *   - C2C friend (1) peerUids in NTQQ strictly start with "u_" (NEVER numeric group codes).
-     *   - Temp sessions (e.g. 100) remain permitted as long as peerUid is non-empty.
-     */
     public static boolean isCompatibleChatTypeAndUid(int chatType, String peerUid) {
         if (TextUtils.isEmpty(peerUid)) return false;
         String u = peerUid.trim();
@@ -136,6 +126,19 @@ public final class ReplyProtocol {
                 return true;
             }
             return !TextUtils.isEmpty(peerUin) && !"0".equals(peerUin);
+        }
+
+        public RouteHint copy() {
+            RouteHint c = new RouteHint();
+            c.chatType = this.chatType;
+            c.peerUid = this.peerUid;
+            c.peerUin = this.peerUin;
+            c.guildId = this.guildId;
+            c.title = this.title;
+            c.notifTag = this.notifTag;
+            c.notifId = this.notifId;
+            c.directVerified = this.directVerified;
+            return c;
         }
     }
 }

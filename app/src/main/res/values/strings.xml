@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Nacht·零</string>
-    <string name="xposed_desc">配合星流「通知上岛」补齐 QQ / TIM 原生快捷回复与标为已读，支持杀后台离线回复与多端已读清通知（无联网、0 系统权限）。注：Hook QQ 存在风控封号风险，请勿用于主力大号！</string>
+    <string name="xposed_desc">接入星河岛 SDK 0.2.0 的 QQ / TIM 消息上岛与快捷回复模块，支持 MessageCard 原生回复、杀后台离线直回与多端已读消通知（无联网、0 项安卓系统权限）。注：Hook QQ 存在风控封号风险，请勿用于主力大号！</string>
 </resources>

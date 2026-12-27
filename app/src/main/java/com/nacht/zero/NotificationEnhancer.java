@@ -10,29 +10,20 @@ import android.graphics.drawable.Icon;
 import android.net.Uri;
 import android.os.Binder;
 import android.os.Build;
-import android.os.Process;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicInteger;
 import android.os.Bundle;
+import android.os.Process;
 import android.text.TextUtils;
 
 import java.lang.reflect.Field;
 import java.util.ArrayList;
-import java.util.List;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Enhances QQ / TIM chat notifications with standard Android RemoteInput direct-reply
- * and "标为已读" actions so AstraFlow / AstraIsland ("通知上岛") natively renders the
- * inline reply input bar, draft lock, and Mark-as-Read button without switching apps.
- *
- * v1.2.9 fix (verified from live screen recording 1000086934.mp4):
- *   1. Mints a dedicated private-requestCode single-chat contentIntent from deep-cloned Intent
- *      snapshots so QQ's FLAG_UPDATE_CURRENT main-list PendingIntent mutation on 2nd+ messages
- *      never overwrites the notification's single-chat target in ActivityManagerService.
- *   2. Paired with QqProcessHook's pre-cancel + rotating fresh notification IDs so every 2nd+
- *      message arrives in SystemUI / AstraFlow as a genuine first-time ("首条新通知") sbn.getKey().
+ * 为 QQ / TIM 会话通知补充标准 Android RemoteInput 直接回复与「标为已读」动作，
+ * 用于下拉通知栏快捷回复，以及在离线推送或未启用外部 SDK 接入时作为「通知上岛」兜底。
  */
 public final class NotificationEnhancer {
     private NotificationEnhancer() {}
@@ -52,10 +43,6 @@ public final class NotificationEnhancer {
     private static final Pattern TRAILING_UNREAD_BADGE_PATTERN =
             Pattern.compile("\\s*[\\(（\\[](?:共)?(\\d+\\+?)\\s*(?:条新消息|条未读消息|条未读|条消息|新消息|未读|条)[\\)）\\]]\\s*$");
 
-    private static final Pattern LEADING_UNREAD_BADGE_IN_TEXT_PATTERN =
-            Pattern.compile("^(?:\\s*[\\(（\\[](?:共)?(\\d+\\+?)\\s*(?:条新消息|条未读消息|条未读|条消息|新消息|未读|条)[\\)）\\]])+\\s*");
-
-    // Matches [N条] / (N条新消息) even when preceded by leading status tags like "[有人@我][3条] ..." or "[特别关心] [2条] ..."
     private static final Pattern PREFIX_CHAIN_COUNT_BADGE_PATTERN =
             Pattern.compile("^(\\s*(?:(?:\\[[^\\[\\]]{1,14}\\]|【[^【】]{1,14}】)\\s*)*?)[\\(（\\[](?:共)?(\\d+\\+?)\\s*(?:条新消息|条未读消息|条未读|条消息|新消息|未读|条)[\\)）\\]]\\s*");
 
@@ -98,10 +85,7 @@ public final class NotificationEnhancer {
     }
 
     /**
-     * Strips any previously injected com.nacht.zero.* extras from a host Notification before
-     * fresh metadata extraction so QQ reusing a NotificationCompat.Builder across different
-     * contacts can NEVER carry a previous contact's EXTRA_PEER_UID onto a new contact!
-     * Returns a same-title fallback RouteHint ONLY if the notification had prior enhanced extras.
+     * 清理复用 NotificationCompat.Builder 上可能残留的旧会话扩展字段，避免跨会话串带 peerUid。
      */
     public static ReplyProtocol.RouteHint stripStaleInjectedExtras(Notification n) {
         if (n == null || n.extras == null) return null;
@@ -272,27 +256,11 @@ public final class NotificationEnhancer {
         }
     }
 
-    private static String sanitizeMultiCountMarkers(Notification notification,
-                                                    String rawTitle,
-                                                    String cleanDisplayTarget) {
-        if (notification == null || notification.extras == null) return null;
+    private static void sanitizeMultiCountMarkers(Notification notification,
+                                                  String rawTitle,
+                                                  String cleanDisplayTarget) {
+        if (notification == null || notification.extras == null) return;
         Bundle extras = notification.extras;
-
-        String countNum = null;
-        if (notification.number > 1) {
-            countNum = String.valueOf(notification.number);
-        }
-        if (!TextUtils.isEmpty(rawTitle)) {
-            Matcher mTrail = TRAILING_UNREAD_BADGE_PATTERN.matcher(rawTitle.trim());
-            if (mTrail.find()) {
-                countNum = mTrail.group(1);
-            } else {
-                Matcher mLead = PREFIX_CHAIN_COUNT_BADGE_PATTERN.matcher(rawTitle.trim());
-                if (mLead.find()) {
-                    countNum = mLead.group(2);
-                }
-            }
-        }
 
         if (!TextUtils.isEmpty(cleanDisplayTarget)) {
             extras.putCharSequence(Notification.EXTRA_TITLE, cleanDisplayTarget);
@@ -311,9 +279,6 @@ public final class NotificationEnhancer {
                 Matcher prefixCountMatcher = PREFIX_CHAIN_COUNT_BADGE_PATTERN.matcher(working);
                 if (!prefixCountMatcher.find()) {
                     break;
-                }
-                if (TextUtils.isEmpty(countNum)) {
-                    countNum = prefixCountMatcher.group(2);
                 }
                 String preservedPrefix = prefixCountMatcher.group(1);
                 String tail = working.substring(prefixCountMatcher.end()).trim();
@@ -349,8 +314,6 @@ public final class NotificationEnhancer {
             extras.remove(Notification.EXTRA_TEMPLATE);
             extras.remove(Notification.EXTRA_TEXT_LINES);
         }
-
-        return countNum;
     }
 
     public static boolean attachDirectReplyActions(Context creatorContext,
@@ -379,12 +342,9 @@ public final class NotificationEnhancer {
             displayTarget = rawTitle;
         }
 
-        String countNum = sanitizeMultiCountMarkers(notification, rawTitle, displayTarget);
+        sanitizeMultiCountMarkers(notification, rawTitle, displayTarget);
         demoteSingleChatSummaryAndGrouping(notification);
 
-        // Always pin contentIntent to an un-mutated private-requestCode single-chat PendingIntent
-        // whenever we have a verified single-chat Intent snapshot for this peer, preventing QQ's
-        // FLAG_UPDATE_CURRENT main-tab PendingIntent mutation on 2nd+ messages!
         if (!ReplyProtocol.PKG_ANDROID.equals(creatorContext.getPackageName())) {
             Intent directChatIntent = PeerCache.lookupDirectChatIntent(hint.peerUid, displayTarget);
             if (directChatIntent != null) {
@@ -399,10 +359,9 @@ public final class NotificationEnhancer {
                         Integer prev = CHAT_PI_CODES.putIfAbsent(peerKey, nextCode);
                         assigned = prev != null ? prev : nextCode;
                     }
-                    int chatPiSeed = assigned;
                     PendingIntent dedicatedChatPi = PendingIntent.getActivity(
                             creatorContext,
-                            chatPiSeed,
+                            assigned,
                             directChatIntent,
                             PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
                     );
@@ -414,17 +373,14 @@ public final class NotificationEnhancer {
             }
         }
 
-        String baseReplyLabel = TextUtils.isEmpty(displayTarget) ? "回复消息" : ("回复 " + displayTarget);
-        String replyHintLabel = (!TextUtils.isEmpty(countNum) && !"1".equals(countNum))
-                ? (baseReplyLabel + " (×" + countNum + ")")
-                : baseReplyLabel;
+        String replyHintLabel = TextUtils.isEmpty(displayTarget) ? "回复消息" : ("回复 " + displayTarget);
 
         int targetUserId = ReceiverResolver.getContextUserId(creatorContext);
         int stableSeed = 0x30000000 | (ACTION_PI_SEQ.addAndGet(4) & 0x0FFFFFFF);
 
         PendingIntent authToken = IpcAuth.createAuthToken(creatorContext, hostPkg);
 
-        // 1. Direct-Reply Action
+        // 1. 直接回复动作
         Intent replyIntent = buildBaseActionIntent(creatorContext, staticReceiver, hostPkg, targetUserId, ReplyProtocol.OP_REPLY, hint, displayTarget, authToken, stableSeed);
         int replyPiFlags = PendingIntent.FLAG_UPDATE_CURRENT;
         if (Build.VERSION.SDK_INT >= 31) {
@@ -452,7 +408,7 @@ public final class NotificationEnhancer {
         replyActionBuilder.addExtras(replyExtras);
         Notification.Action replyAction = replyActionBuilder.build();
 
-        // 2. "标为已读" Action
+        // 2. 标为已读动作
         Intent readIntent = buildBaseActionIntent(creatorContext, staticReceiver, hostPkg, targetUserId, ReplyProtocol.OP_MARK_READ, hint, displayTarget, authToken, stableSeed);
         int readPiFlags = PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE;
         PendingIntent readPi = getBroadcastSafe(creatorContext, stableSeed + 2, readIntent, readPiFlags);
@@ -470,23 +426,11 @@ public final class NotificationEnhancer {
         readBuilder.addExtras(readExtras);
         Notification.Action markReadAction = readBuilder.build();
 
-        List<Notification.Action> mergedActions = new ArrayList<>();
-        mergedActions.add(replyAction);
-        mergedActions.add(markReadAction);
-        if (notification.actions != null) {
-            for (Notification.Action existing : notification.actions) {
-                if (existing == null) continue;
-                boolean isOurReply = existing.getRemoteInputs() != null && existing.getRemoteInputs().length > 0;
-                boolean isOurRead = "标为已读".contentEquals(existing.title != null ? existing.title : "");
-                if (!isOurReply && !isOurRead) {
-                    mergedActions.add(existing);
-                }
-            }
-        }
-        notification.actions = mergedActions.toArray(new Notification.Action[0]);
+        // 严格保持单行两动作布局（回复 + 标为已读），符合星河岛单行操作区规范
+        notification.actions = new Notification.Action[]{replyAction, markReadAction};
 
         try {
-            ArrayList<Notification.Action> wearableActions = new ArrayList<>();
+            ArrayList<Notification.Action> wearableActions = new ArrayList<>(2);
             wearableActions.add(replyAction);
             wearableActions.add(markReadAction);
             Bundle wearableBundle = notification.extras.getBundle("android.wearable.EXTENSIONS");

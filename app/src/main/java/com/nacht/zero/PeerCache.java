@@ -367,13 +367,41 @@ public final class PeerCache {
 
     public static synchronized void recordPeerAliases(Context hostCtx, int chatType, String peerUid,
                                                       String peerUin, String guildId, String... titles) {
-        recordPeerPrimaryDisplay(hostCtx, chatType, peerUid, peerUin, guildId, firstNonEmptyDisplayTitle(titles), true);
+        recordPeerMultipleAliases(hostCtx, chatType, peerUid, peerUin, guildId, true, titles);
     }
 
     public static synchronized void recordPeerAliasesBulk(Context hostCtx, int chatType, String peerUid,
                                                           String peerUin, String guildId, String... titles) {
-        // Bulk prewarm & full-roster scans update fast in-memory LRU only (0 SharedPreferences disk IO!)
-        recordPeerPrimaryDisplay(hostCtx, chatType, peerUid, peerUin, guildId, firstNonEmptyDisplayTitle(titles), false);
+        recordPeerMultipleAliases(hostCtx, chatType, peerUid, peerUin, guildId, false, titles);
+    }
+
+    private static synchronized void recordPeerMultipleAliases(Context hostCtx,
+                                                               int chatType,
+                                                               String peerUid,
+                                                               String peerUin,
+                                                               String guildId,
+                                                               boolean persistToDisk,
+                                                               String... titles) {
+        String primary = firstNonEmptyDisplayTitle(titles);
+        recordPeerPrimaryDisplay(hostCtx, chatType, peerUid, peerUin, guildId, primary, persistToDisk);
+        if (titles == null || titles.length <= 1 || !ReplyProtocol.isCompatibleChatTypeAndUid(chatType, peerUid)) {
+            return;
+        }
+        String cleanUid = peerUid.trim();
+        for (String alias : titles) {
+            if (TextUtils.isEmpty(alias)) continue;
+            String trimmed = alias.trim();
+            if (trimmed.isEmpty() || trimmed.equals(primary)) continue;
+            String norm = normalizeTitle(trimmed);
+            if (TextUtils.isEmpty(norm) || "QQ".equalsIgnoreCase(norm) || "TIM".equalsIgnoreCase(norm)) {
+                continue;
+            }
+            CachedPeer cp = new CachedPeer(chatType, cleanUid, peerUin, guildId, trimmed);
+            putTitlePeerBucket(trimmed, cleanUid, cp);
+            if (!norm.equals(trimmed)) {
+                putTitlePeerBucket(norm, cleanUid, cp);
+            }
+        }
     }
 
     private static String firstNonEmptyDisplayTitle(String... titles) {

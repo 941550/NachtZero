@@ -33,7 +33,7 @@ import android.widget.TextView;
 
 /**
  * Pure-Native Hardware-Accelerated Apple iOS 26 "Monochrome Obsidian Clear Water-Droplet"
- * Control Panel for Nacht·零 (v1.4.6 - High-Contrast Crystal Typography Edition).
+ * Nacht·零 控制面板 (v1.5.0 · 星河岛 SDK 0.2.0)。
  */
 public final class MainActivity extends Activity implements ModuleStatus.StatusListener {
 
@@ -62,7 +62,7 @@ public final class MainActivity extends Activity implements ModuleStatus.StatusL
                     + "• 封号与改包叠加风险：腾讯风控（QSec 等）对非官方注入、无界面冷唤醒发包及内部接口调用均有严格检测；若使用 NPatch / LSPatch 改包版 QQ、第三方修改版或同时启用其他 QQ 模块，封号概率将急剧倍增！随时可能导致强制下线、限制发言、冻结（7～30 天以上）甚至【永久封号（不可申诉解封）】！\n\n"
                     + "• 账号隔离铁律：严禁在主力大号、工作号、高价值号或绑定重要财产/实名信息的账号（含系统应用分身账号）上启用！仅限可承受永封损失的空白测试小号体验。",
             "【非官方、权限边界与系统风险】本模块仅供 Android 通知交互技术研究，与腾讯公司及星流（AstraFlow）/ 星河岛官方无任何隶属、授权或合作关系，严禁用于商业、群发或违规用途。\n\n"
-                    + "• 0 系统权限 ≠ 防封号：安装包清单申请 0 项安卓系统权限，无联网或遥测代码，不收集或上传任何聊天隐私；但「纯离线无权限」绝不代表防封——只要对 QQ 启用本模块，即存在被客户端自身检测封号的风险！\n\n"
+                    + "• 无安卓系统权限 ≠ 防封号：安装包仅声明星河岛 SDK 投送权限（PUBLISH_ACTIVITY），申请 0 项安卓系统隐私或联网权限，不收集或上传任何聊天数据；但「纯本地运行」绝不代表防封——只要对 QQ 启用本模块，即存在被客户端自身检测封号的风险！\n\n"
                     + "• 系统框架与重启数据风险：勾选「系统框架」（system）会向 Android 核心服务（system_server）挂载通知与按需唤醒钩子，在少数定制或测试版固件上存在小概率引发通知异常或软重启（需进救砖模式禁用）的风险。仅主动使用「快捷重启」时需授 Root 权限；执行「软重启用户空间」或「完整重启手机」会立即关闭全部运行中应用（未保存的文档或游戏数据将丢失），且【免解临时 Root 设备误点「完整重启手机」会直接掉临时 Root】！",
             "【启用即视为同意与彻底免责】无论是否打开过本应用面板，只要安装并在 LSPosed 管理器中启用本模块或勾选任一作用域，钩子即按配置挂载生效，视为您已完整阅读并无条件同意全部条款，均属个人自愿行为。\n\n"
                     + "• 后果完全自担：因使用本模块引发的一切直接或间接后果（含账号冻结或永封、叠加改包封禁、虚拟财产损失、冷唤醒超时漏发、未保存数据丢失、临时 Root 失效及系统异常）均由您独自承担；开发者与分发平台不作任何防封或可用性担保，不承担任何赔偿、解封或连带责任。\n\n"
@@ -481,7 +481,7 @@ public final class MainActivity extends Activity implements ModuleStatus.StatusL
         titleCol.addView(titleTv);
 
         TextView subTv = new TextView(this);
-        subTv.setText("原生通知上岛");
+        subTv.setText("星河岛 SDK " + ModuleStatus.ASTRA_SDK_VERSION + " · 消息上岛");
         subTv.setTextColor(0xF0F1F5F9);
         subTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.6f);
         subTv.setPadding(0, dp(2), 0, 0);
@@ -490,7 +490,7 @@ public final class MainActivity extends Activity implements ModuleStatus.StatusL
         topRow.addView(titleCol, titleColLp);
 
         TextView verPill = new TextView(this);
-        verPill.setText("v1.4.6");
+        verPill.setText("v1.5.0");
         verPill.setTextColor(Color.WHITE);
         verPill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.8f);
         verPill.setTypeface(Typeface.DEFAULT_BOLD);
@@ -825,8 +825,15 @@ public final class MainActivity extends Activity implements ModuleStatus.StatusL
                     : ("● " + fwName + " API " + snap.apiVersion + " · 待激活系统框架"));
             mHeroStatusHead.setTextColor(sysAlive ? 0xFF86EFAC : 0xFFFDE68A);
 
+            ModuleStatus.AstraHostInfo hostInfo = ModuleStatus.queryAstraHostInfo(this);
             if (sysAlive) {
-                mHeroStatusDesc.setText("私聊与群聊星河岛直回、免开自启动离线回复及多端已读消通知均已生效。");
+                if (hostInfo.isSdkProtocolMatched()) {
+                    mHeroStatusDesc.setText("星河岛 SDK 0.2.0（协议 v8）消息卡片、免自启动离线直回及多端已读消通知均已就绪。");
+                } else if (hostInfo.installed && hostInfo.hostProtocol > 0) {
+                    mHeroStatusDesc.setText("本机星流宿主为协议 v" + hostInfo.hostProtocol + "（SDK 0.2.0 需协议 v8），当前自动以通知直回兼容模式运行。");
+                } else {
+                    mHeroStatusDesc.setText("私聊与群聊星河岛直回、免自启动离线回复及多端已读消通知均已就绪。");
+                }
             } else if (snap.hasOnlyAndroidWithoutSystem()) {
                 mHeroStatusDesc.setText("当前误勾了「Android 系统」（android），并非系统服务！请点下方按钮补勾「系统框架」（system），再整机重启或软重启用户空间。");
             } else if (hasSys) {
@@ -841,8 +848,13 @@ public final class MainActivity extends Activity implements ModuleStatus.StatusL
             }
 
             if (sysAlive) {
+                String hostSuffix = hostInfo.isSdkProtocolMatched()
+                        ? (" · 星河岛协议 v" + hostInfo.hostProtocol)
+                        : (hostInfo.installed && hostInfo.hostProtocol > 0
+                                ? (" · 星流协议 v" + hostInfo.hostProtocol)
+                                : "");
                 mEnvLspCheckBanner.setText("✓ 环境校验通过：" + fwName + fwVerSuffix
-                        + " (API " + snap.apiVersion + ") · QQ 与系统框架均在线");
+                        + " (API " + snap.apiVersion + ") · 双作用域在线" + hostSuffix);
                 mEnvLspCheckBanner.setTextColor(0xFFBBF7D0);
                 if (mEnvCheckGlass != null) {
                     mEnvCheckGlass.setTint(0.08f, 0.78f, 0.52f, 0.09f);
@@ -1402,12 +1414,12 @@ public final class MainActivity extends Activity implements ModuleStatus.StatusL
         card.setClipChildren(false);
         card.setPadding(dp(18), dp(16), dp(18), dp(16));
         LiquidGlassUi.bindGlass(card, mScene, LiquidGlassUi.SpecularGlassDrawable.standardCard(this, 28f), 9f);
-        addGroupHeader(card, "星河岛无缝配对三步核对", 0xF2F1F5F9);
+        addGroupHeader(card, "星河岛配对步骤", 0xF2F1F5F9);
 
         addGuideStep(card, "1", "勾选双作用域并激活系统框架",
                 "在 LSPosed 中勾选「QQ」（或 TIM，双开需一并勾选分身）与「系统框架」。首次勾选「系统框架」须整机重启，免解临时 Root 设备请用「快捷重启 → 软重启用户空间」。", true);
-        addGuideStep(card, "2", "开启 QQ 消息内容显示与星流「通知上岛」",
-                "确认 QQ 设置内已开启「通知显示消息内容」；再打开星流 App →「星河岛」→「通知上岛」勾选 QQ（双开需同步开启分身开关，建议开启「首条通知自动展开」与「屏蔽系统横幅」）。", true);
+        addGuideStep(card, "2", "开启星流外部应用接入与通知上岛",
+                "确认 QQ 设置内已开启「通知显示消息内容」；打开星流 App →「星河岛」，为 QQ 开启外部应用接入与「通知上岛」（双开需同步开启分身开关，建议开启「屏蔽系统横幅」）。", true);
         addGuideStep(card, "3", "免自启动离线直回与多端自动消通知",
                 "无需开启 QQ 自启动，收到私聊或群聊通知即可在星河岛直接打字发送并自动收岛（开机后未打开过 QQ 时首条冷唤醒回复约需 3～8 秒）；手机或电脑已读后残留通知亦会自动消退。", false);
         return card;

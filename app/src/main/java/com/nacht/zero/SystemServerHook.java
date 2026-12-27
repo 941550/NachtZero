@@ -102,6 +102,10 @@ public final class SystemServerHook {
             new ConcurrentHashMap<>(8);
     private static final ConcurrentHashMap<String, Context> HOST_PKG_CTX_CACHE =
             new ConcurrentHashMap<>(8);
+    private static final ConcurrentHashMap<Integer, String> HOST_PROTO_SUMMARY_CACHE =
+            new ConcurrentHashMap<>(4);
+    private static final ConcurrentHashMap<Integer, Long> HOST_PROTO_SUMMARY_AT_MS =
+            new ConcurrentHashMap<>(4);
     private static volatile Object sCachedDeviceIdleInternal;
     private static volatile Object sCachedAmInternal;
     private static final long OFFLINE_HANDOVER_CANCEL_DELAY_MS = 95L;
@@ -411,7 +415,12 @@ public final class SystemServerHook {
                 );
             }
             if (ReplyProtocol.RELEASE_HOLD_CHANNEL_ID.equals(a)) {
-                final int callerUserId = Binder.getCallingUid() / PER_USER_RANGE;
+                final int callerUid = Binder.getCallingUid();
+                boolean allowCrossSvc = !isHoldingNotificationLock(receiverObj);
+                if (resolveVerifiedTargetPkgForUid(callerUid, allowCrossSvc) == null) {
+                    return null;
+                }
+                final int callerUserId = callerUid / PER_USER_RANGE;
                 postSysAsync(new Runnable() {
                     @Override
                     public void run() {
@@ -421,6 +430,16 @@ public final class SystemServerHook {
                 return new NotificationChannel(
                         ReplyProtocol.RELEASE_HOLD_CHANNEL_ID,
                         "OK",
+                        NotificationManager.IMPORTANCE_NONE
+                );
+            }
+            if (ReplyProtocol.HOST_PROTO_CHANNEL_ID.equals(a)) {
+                final int callerUid = Binder.getCallingUid();
+                final int callerUserId = callerUid / PER_USER_RANGE;
+                String protoSummary = queryAstraHostProtocolSummary(callerUserId, !isHoldingNotificationLock(receiverObj));
+                return new NotificationChannel(
+                        ReplyProtocol.HOST_PROTO_CHANNEL_ID,
+                        protoSummary,
                         NotificationManager.IMPORTANCE_NONE
                 );
             }
@@ -578,6 +597,7 @@ public final class SystemServerHook {
         sBootSource = sourceTag == null ? "init" : sourceTag;
         ensureKeyProviderRegistered();
         HookCompat.log(TAG + "Initializing system_server hooks via " + sBootSource);
+        installAstraPublishPermissionHook(sysClassLoader);
         installNotificationHooks(sysClassLoader);
         installHeartbeatProbeHook(sysClassLoader);
         installOneShotColdReplyWakeupHook(sysClassLoader);
@@ -1106,8 +1126,23 @@ public final class SystemServerHook {
             if (hostCtx == null) return;
             NotificationManager nm = (NotificationManager) hostCtx.getSystemService(Context.NOTIFICATION_SERVICE);
             if (nm == null) return;
+            Set<Integer> spinningIds = null;
+            try {
+                StatusBarNotification[] active = nm.getActiveNotifications();
+                if (active != null) {
+                    for (StatusBarNotification sbn : active) {
+                        if (sbn != null && sbn.getTag() == null
+                                && isRemoteInputSpinnerRebuild(sbn.getNotification(), sbn.getId())) {
+                            if (spinningIds == null) spinningIds = new HashSet<>();
+                            spinningIds.add(sbn.getId());
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
             for (Integer oldId : ids) {
-                if (oldId != null && oldId != keepId) {
+                if (oldId != null && oldId != keepId
+                        && (spinningIds == null || !spinningIds.contains(oldId))) {
                     try {
                         nm.cancel(null, oldId);
                     } catch (Throwable ignored) {
@@ -1494,6 +1529,9 @@ public final class SystemServerHook {
             }
             Context userCtx = resolveContextForUser(baseCtx, targetUserId, 0);
             ApplicationInfo appInfo = resolveApplicationInfo(userCtx, sysClassLoader, hostPkg, targetUserId);
+            if (appInfo != null && appInfo.uid > Process.SYSTEM_UID) {
+                recordVerifiedTargetUid(appInfo.uid, hostPkg);
+            }
 
             if (IS_VIVO_OR_IQOO && appInfo != null && appInfo.uid > 0) {
                 unfreezeVivoTargetIfNeeded(sysClassLoader, hostPkg, appInfo.uid);
@@ -2087,5 +2125,159 @@ public final class SystemServerHook {
             Binder.restoreCallingIdentity(ident);
         }
         return null;
+    }
+
+    private static boolean isAllowedAstraPublishUid(int uid) {
+        if (uid <= Process.SYSTEM_UID || !isPlausibleLinuxAppOrSysUid(uid)) {
+            return false;
+        }
+        String cached = VERIFIED_UID_PKG_CACHE.get(uid);
+        if (cached != null) {
+            return !cached.isEmpty();
+        }
+        if (isHoldingNotificationLock(null)) {
+            return false;
+        }
+        return resolveVerifiedTargetPkgForUid(uid, true) != null;
+    }
+
+    /**
+     * 仅为 QQ / TIM 放行星河岛 SDK 0.2.0 的 PUBLISH_ACTIVITY 投送权限校验，
+     * 使 SystemUI 接受来自 QQ / TIM 进程的 IslandClient 会话注册，无需将 SystemUI 加入模块作用域。
+     */
+    private static void installAstraPublishPermissionHook(final ClassLoader sysClassLoader) {
+        final XposedInterface.Hooker permHooker = new XposedInterface.Hooker() {
+            @Override
+            public Object intercept(XposedInterface.Chain chain) throws Throwable {
+                List<Object> args = chain.getArgs();
+                if (args == null || args.size() < 2) {
+                    return chain.proceed();
+                }
+                Object a0 = args.get(0);
+                Object a1 = args.get(1);
+                if (ReplyProtocol.PERM_PUBLISH_ACTIVITY.equals(a0)) {
+                    if (a1 instanceof String) {
+                        if (ReplyProtocol.isTargetQqPackage((String) a1)) {
+                            return PackageManager.PERMISSION_GRANTED;
+                        }
+                    } else if (a1 instanceof Integer) {
+                        if (isAllowedAstraPublishUid((Integer) a1)) {
+                            return PackageManager.PERMISSION_GRANTED;
+                        }
+                    }
+                    return chain.proceed();
+                }
+                if (ReplyProtocol.PERM_PUBLISH_ACTIVITY.equals(a1) && (a0 instanceof Integer)) {
+                    if (isAllowedAstraPublishUid((Integer) a0)) {
+                        return PackageManager.PERMISSION_GRANTED;
+                    }
+                }
+                return chain.proceed();
+            }
+        };
+
+        String[] candidateClasses = {
+                "com.android.server.pm.permission.PermissionManagerService",
+                "com.android.server.pm.permission.PermissionManagerServiceImpl",
+                "com.android.server.permission.access.AccessCheckingService",
+                "com.android.server.pm.PackageManagerService",
+                "com.android.server.pm.IPackageManagerBase"
+        };
+        for (String clsName : candidateClasses) {
+            try {
+                Class<?> cls = HookCompat.findClassIfExists(clsName, sysClassLoader);
+                if (cls != null) {
+                    HookCompat.hookAllMethodsIntercept(cls, "checkPermission", permHooker);
+                    HookCompat.hookAllMethodsIntercept(cls, "checkUidPermission", permHooker);
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+
+        for (String svcName : new String[]{"permissionmgr", "package"}) {
+            try {
+                IBinder binder = checkServiceNonBlocking(svcName);
+                if (binder != null && !binder.getClass().getName().contains("BinderProxy")) {
+                    HookCompat.hookAllMethodsIntercept(binder.getClass(), "checkPermission", permHooker);
+                    HookCompat.hookAllMethodsIntercept(binder.getClass(), "checkUidPermission", permHooker);
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+
+        invalidatePermissionCachesQuietly(sysClassLoader);
+    }
+
+    private static void invalidatePermissionCachesQuietly(ClassLoader sysClassLoader) {
+        try {
+            Method m = PackageManager.class.getDeclaredMethod("invalidatePackageInfoCache");
+            m.setAccessible(true);
+            m.invoke(null);
+        } catch (Throwable ignored) {
+        }
+        try {
+            Class<?> pmCls = HookCompat.findClassIfExists("android.permission.PermissionManager", sysClassLoader);
+            if (pmCls != null) {
+                for (String mName : new String[]{"invalidatePackageInfoCache", "disablePackageNamePermissionCache"}) {
+                    try {
+                        Method m = pmCls.getDeclaredMethod(mName);
+                        m.setAccessible(true);
+                        m.invoke(null);
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static String queryAstraHostProtocolSummary(int callerUserId, boolean allowPmLookup) {
+        int safeUser = (callerUserId >= 0 && callerUserId <= 9999) ? callerUserId : 0;
+        long now = android.os.SystemClock.elapsedRealtime();
+        Long lastAt = HOST_PROTO_SUMMARY_AT_MS.get(safeUser);
+        String cached = HOST_PROTO_SUMMARY_CACHE.get(safeUser);
+        if (cached != null && lastAt != null && (now - lastAt) < 15_000L) {
+            return cached;
+        }
+        if (!allowPmLookup) {
+            return cached != null ? cached : "PROTO|0|";
+        }
+        final long ident = Binder.clearCallingIdentity();
+        try {
+            Context baseCtx = obtainSystemContext(null);
+            if (baseCtx != null) {
+                int[] usersToTry = (safeUser == 0) ? new int[]{0} : new int[]{safeUser, 0};
+                for (int uidToTry : usersToTry) {
+                    Context ctx = (uidToTry == 0) ? baseCtx : resolveContextForUser(baseCtx, uidToTry, 0);
+                    if (ctx == null) continue;
+                    try {
+                        PackageManager pm = ctx.getPackageManager();
+                        if (pm == null) continue;
+                        int flags = PackageManager.GET_META_DATA
+                                | PackageManager.MATCH_DIRECT_BOOT_AWARE
+                                | PackageManager.MATCH_DIRECT_BOOT_UNAWARE;
+                        PackageInfo pi = pm.getPackageInfo(ReplyProtocol.ASTRAFLOW_PKG, flags);
+                        if (pi != null) {
+                            int proto = 0;
+                            if (pi.applicationInfo != null && pi.applicationInfo.metaData != null) {
+                                proto = pi.applicationInfo.metaData.getInt(ReplyProtocol.META_HOST_PROTOCOL, 0);
+                            }
+                            String ver = pi.versionName == null ? "" : pi.versionName.trim();
+                            String summary = "PROTO|" + Math.max(0, proto) + "|" + ver;
+                            HOST_PROTO_SUMMARY_CACHE.put(safeUser, summary);
+                            HOST_PROTO_SUMMARY_AT_MS.put(safeUser, now);
+                            return summary;
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+        } finally {
+            Binder.restoreCallingIdentity(ident);
+        }
+        String miss = "PROTO|0|";
+        HOST_PROTO_SUMMARY_CACHE.put(safeUser, miss);
+        HOST_PROTO_SUMMARY_AT_MS.put(safeUser, now);
+        return miss;
     }
 }
