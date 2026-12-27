@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Nacht·零</string>
-    <string name="xposed_desc">为 QQ / TIM 消息通知注入原生直回与已读动作以无缝接入星流「通知上岛」（申请 0 项安卓系统权限、纯离线无联网；内置快捷重启与软重启需额外授权 Root 权限）。【⚠️高危封号与免责警告：本模块需 Hook 注入 QQ 进程与系统框架并在离线回复时后台唤醒发包，存在触发腾讯风控冻结或永久封号风险（叠加 NPatch 改包或其他模块风险更高）！严禁用于主力大号，在管理器中启用即视为已知悉并自愿独自承担一切封号与系统后果】</string>
+    <string name="xposed_desc">配合星流「通知上岛」补齐 QQ / TIM 原生快捷回复与标为已读，支持杀后台离线回复与多端已读清通知（无联网、0 系统权限）。注：Hook QQ 存在风控封号风险，请勿用于主力大号！</string>
 </resources>
